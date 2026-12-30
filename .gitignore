@@ -1,7 +1,12 @@
-# Environment and secrets
+# Legacy dotenv files are not loaded; keep them ignored if created accidentally.
 .env
 .env.*
-!.env.example
+
+# Local runtime configuration may contain API keys.
+config/config.yaml
+config/config.*.yaml
+!config/config.example.yaml
+config/.runtime/
 
 # Node
 web/node_modules/

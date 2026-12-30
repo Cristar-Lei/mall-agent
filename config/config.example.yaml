@@ -1,0 +1,50 @@
+service:
+  name: agent-service
+  version: 0.2.0
+  app_env: development
+  log_level: INFO
+  cors_origins: http://localhost:5173,http://localhost:3000
+
+agent:
+  name: 恩静
+  instructions_file: prompts/shopping_agent.md
+  welcome_instructions_file: prompts/welcome_agent.md
+
+model:
+  # 请使用根目录 configure.py 测试连接、选择模型并写入 config.yaml。
+  provider: openai-compatible
+  name: ""
+  base_url: ""
+  api_key: ""
+  temperature: 0.2
+  max_tokens: 1200
+  timeout_seconds: 45
+
+runtime:
+  mall_service_url: http://mall-service:8002
+  mall_timeout_seconds: 12
+  history_db_path: /data/conversations.sqlite3
+  max_history_items: 64
+  max_turns: 8
+
+mysql:
+  host: mysql
+  port: 3306
+  database: my_mall
+  user: mall
+  password: mall_dev_password
+  root_password: root_dev_password
+
+deployment:
+  host_ports:
+    web: 3000
+    agent: 8001
+    mall: 8002
+    mysql: 3306
+
+mall:
+  service_name: mall-service
+  version: 0.1.0
+  app_env: development
+  log_level: INFO
+  cors_origins: http://localhost:5173,http://localhost:3000

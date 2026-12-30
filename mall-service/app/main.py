@@ -1,19 +1,22 @@
 import logging
 import secrets
 from datetime import datetime, timezone
+from decimal import Decimal
 from time import perf_counter
+from typing import Literal
 
-from fastapi import Depends, FastAPI, HTTPException, Response, status
+from fastapi import Depends, FastAPI, HTTPException, Query, Response, status
 from fastapi.middleware.cors import CORSMiddleware
-from sqlalchemy import select, text
+from sqlalchemy import or_, select, text
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session, selectinload
 
 from .config import get_settings
 from .db import engine, get_db
-from .models import Order, OrderItem, OrderStatusHistory, Product
+from .models import Customer, Favorite, Order, OrderItem, OrderStatusHistory, Product
 from .schemas import (
     CreateOrderRequest,
+    FavoriteToggleResponse,
     HealthResponse,
     MessageResponse,
     OrderRead,
@@ -36,7 +39,7 @@ app.add_middleware(
     CORSMiddleware,
     allow_origins=settings.cors_origin_list,
     allow_credentials=False,
-    allow_methods=["GET", "POST", "OPTIONS"],
+    allow_methods=["GET", "POST", "DELETE", "OPTIONS"],
     allow_headers=["*"],
 )
 
@@ -84,13 +87,42 @@ def health(response: Response) -> HealthResponse:
 
 
 @app.get("/v1/products", response_model=list[ProductRead], tags=["catalog"])
-def list_products(db: Session = Depends(get_db)) -> list[Product]:
+def list_products(
+    keyword: str | None = Query(default=None, max_length=100),
+    max_price: Decimal | None = Query(default=None, ge=0),
+    min_memory_gb: int | None = Query(default=None, ge=1, le=1024),
+    sort_by: Literal["recommended", "price_asc", "price_desc"] = "recommended",
+    db: Session = Depends(get_db),
+) -> list[Product]:
     statement = (
         select(Product)
         .options(selectinload(Product.images))
         .where(Product.status == "active")
-        .order_by(Product.price.asc(), Product.id.asc())
     )
+    if keyword and keyword.strip():
+        pattern = f"%{keyword.strip()}%"
+        statement = statement.where(
+            or_(
+                Product.name.ilike(pattern),
+                Product.brand.ilike(pattern),
+                Product.summary.ilike(pattern),
+                Product.cpu.ilike(pattern),
+                Product.gpu.ilike(pattern),
+                Product.recommendation_label.ilike(pattern),
+                Product.recommendation_reason.ilike(pattern),
+            )
+        )
+    if max_price is not None:
+        statement = statement.where(Product.price <= max_price)
+    if min_memory_gb is not None:
+        statement = statement.where(Product.memory_gb >= min_memory_gb)
+
+    if sort_by == "price_desc":
+        statement = statement.order_by(Product.price.desc(), Product.id.asc())
+    elif sort_by == "price_asc":
+        statement = statement.order_by(Product.price.asc(), Product.id.asc())
+    else:
+        statement = statement.order_by(Product.id.asc())
     return list(db.scalars(statement).all())
 
 
@@ -105,6 +137,93 @@ def get_product(product_id: int, db: Session = Depends(get_db)) -> Product:
     if product is None:
         raise HTTPException(status_code=404, detail="商品不存在")
     return product
+
+
+@app.get("/v1/favorites", response_model=list[ProductRead], tags=["favorites"])
+def list_favorites(
+    customer_id: int = Query(default=1, gt=0),
+    db: Session = Depends(get_db),
+) -> list[Product]:
+    statement = (
+        select(Product)
+        .join(Favorite, Favorite.product_id == Product.id)
+        .options(selectinload(Product.images))
+        .where(
+            Favorite.customer_id == customer_id,
+            Product.status == "active",
+        )
+        .order_by(Favorite.created_at.desc(), Favorite.id.desc())
+    )
+    return list(db.scalars(statement).all())
+
+
+@app.post(
+    "/v1/favorites/{product_id}",
+    response_model=FavoriteToggleResponse,
+    tags=["favorites"],
+)
+def add_favorite(
+    product_id: int,
+    customer_id: int = Query(default=1, gt=0),
+    db: Session = Depends(get_db),
+) -> FavoriteToggleResponse:
+    product = db.scalar(
+        select(Product).where(
+            Product.id == product_id,
+            Product.status == "active",
+        )
+    )
+    if product is None:
+        raise HTTPException(status_code=404, detail="商品不存在或已下架")
+    if db.get(Customer, customer_id) is None:
+        raise HTTPException(status_code=404, detail="用户不存在")
+
+    existing = db.scalar(
+        select(Favorite).where(
+            Favorite.customer_id == customer_id,
+            Favorite.product_id == product_id,
+        )
+    )
+    if existing is None:
+        db.add(Favorite(customer_id=customer_id, product_id=product_id))
+        try:
+            db.commit()
+        except SQLAlchemyError as exc:
+            db.rollback()
+            logger.exception("Favorite insert failed")
+            raise HTTPException(status_code=409, detail="收藏失败，请稍后重试") from exc
+    return FavoriteToggleResponse(
+        product_id=product_id,
+        customer_id=customer_id,
+        favorited=True,
+    )
+
+
+@app.delete(
+    "/v1/favorites/{product_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+    tags=["favorites"],
+)
+def remove_favorite(
+    product_id: int,
+    customer_id: int = Query(default=1, gt=0),
+    db: Session = Depends(get_db),
+) -> Response:
+    favorite = db.scalar(
+        select(Favorite).where(
+            Favorite.customer_id == customer_id,
+            Favorite.product_id == product_id,
+        )
+    )
+    if favorite is not None:
+        db.delete(favorite)
+        try:
+            db.commit()
+        except SQLAlchemyError as exc:
+            db.rollback()
+            logger.exception("Favorite delete failed")
+            raise HTTPException(status_code=409, detail="取消收藏失败，请稍后重试") from exc
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
 @app.get("/v1/orders", response_model=list[OrderRead], tags=["orders"])
@@ -226,6 +345,25 @@ def pay_order(order_id: int, db: Session = Depends(get_db)) -> Order:
         raise HTTPException(status_code=409, detail="模拟支付失败") from exc
     db.refresh(order)
     return order
+
+
+@app.delete(
+    "/v1/orders/{order_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+    tags=["orders"],
+)
+def delete_order(order_id: int, db: Session = Depends(get_db)) -> Response:
+    """Remove an order from the mock workbench; production orders should be cancelled."""
+    order = db.get(Order, order_id)
+    if order is not None:
+        db.delete(order)
+        try:
+            db.commit()
+        except SQLAlchemyError as exc:
+            db.rollback()
+            logger.exception("Mock order delete failed")
+            raise HTTPException(status_code=409, detail="删除订单失败，请稍后重试") from exc
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
 @app.get("/v1", response_model=MessageResponse, include_in_schema=False)

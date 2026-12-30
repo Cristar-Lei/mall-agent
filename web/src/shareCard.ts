@@ -4,7 +4,8 @@ import type { Line } from "./Share";
 export default async function drawCard(lines: Line[], qr: HTMLCanvasElement | null) {
   const answer = lines.find(
     ([role, text]) =>
-      role === "智选助手" && text.startsWith("为你筛选出 3 款符合需求的笔记本，推荐如下：\n"),
+      ["恩静", "智选助手"].includes(role) &&
+      /^为你筛选出 \d+ 款符合需求的笔记本，推荐如下：\n/.test(text),
   );
   const products = answer?.[1].split("\n").slice(1) ?? [];
   const snippets = lines.filter((line) => line !== answer).slice(0, products.length ? 1 : 2);
@@ -99,10 +100,15 @@ export default async function drawCard(lines: Line[], qr: HTMLCanvasElement | nu
     }
     y += 4;
   }
+  const productImages = [
+    "/assets/products/lenovo-y7000p.webp",
+    "/assets/products/asus-tuf5-pro.webp",
+    "/assets/products/hp-omen-10.webp",
+  ];
   const photos = await Promise.all(
     products.map(async (_, i) => {
       const img = new Image();
-      img.src = `/${i}.webp`;
+      img.src = productImages[i % productImages.length];
       try {
         await img.decode();
         return img;

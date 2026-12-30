@@ -1,10 +1,10 @@
 # my-mall · 智选 Agent 电商导购工作台
 
-这是一个以 Figma Make「电商导购工作台」为业务原型初始化的 monorepo。当前版本已交付可部署基础底座，并从 `code.zip` 复原完整 Demo：
+这是一个以 Figma Make「电商导购工作台」为业务原型初始化的 monorepo。当前版本已交付可部署底座，并把根路径 Demo 接入了真实的多轮导购链路：
 
-- React + Vite 导购工作台 Demo（根路径 `/`）与独立 `/status` 系统状态页
-- Python + FastAPI + OpenAI Agents SDK 导购 Agent 服务
-- Python + FastAPI + MySQL 的 mock 业务服务
+- React + Vite 多轮导购工作台（根路径 `/`）与独立 `/status` 系统状态页
+- Python + FastAPI + OpenAI Agents SDK 的通用模型导购 Agent 服务
+- Python + FastAPI + MySQL 的 mock 商品、收藏和订单业务服务
 - Docker Compose 一键部署、健康检查与跨平台 Make 命令
 
 ## 项目结构
@@ -13,17 +13,24 @@
 my-mall/
 ├─ web/                  React + Vite + Nginx
 ├─ agent-service/        FastAPI + OpenAI Agents SDK + Uvicorn
+│  ├─ app/agent.py       Agent 本体（模型、Prompt、工具装配）
+│  ├─ app/agent_loop.py  Agent Loop / ReAct 执行
+│  ├─ app/api/           FastAPI 路由控制层（会话流程、历史、响应）
+│  ├─ app/llm/           大模型 HTTP 客户端与模型适配
+│  ├─ app/tools/         Mall 工具定义与内部业务客户端
+│  └─ prompts/           Markdown Prompt 文件
 ├─ mall-service/         FastAPI + SQLAlchemy + Uvicorn + MySQL
 │  └─ db/init/           首次启动自动执行的表结构与种子数据
+├─ config/               运行时 YAML 与无密钥示例
 ├─ doc/                  架构与数据库设计
 ├─ scripts/              Windows PowerShell / macOS Bash 安装、自检、测试
 ├─ codex_sessions/       仅用户与 Codex 最终回答的对话导出
 ├─ .skills/codex-export/ 固定 brief-only 的本地导出技能
 ├─ docker-compose.yml
 ├─ Makefile
+├─ configure.py          根目录图形化配置程序
 ├─ ERROR.md              常见问题与故障排查
-├─ AGENTS.md
-└─ .env.example
+└─ AGENTS.md
 ```
 
 架构细节见 [doc/architecture.md](doc/architecture.md)，数据库设计见 [doc/database.md](doc/database.md)，常见问题与解决方案见 [ERROR.md](ERROR.md)。
@@ -40,28 +47,45 @@ my-mall/
 
 ### 1. 配置
 
-首次执行 `make start` 会从 `.env.example` 自动创建 `.env`。也可以手动创建：
+Agent 与 Mall Service 的启动配置统一放在 `config/`：
 
-Windows PowerShell：
+- `config/config.yaml`：实际运行文件，可以保存 API 密钥，已被 Git 忽略；
+- `config/config.example.yaml`：无密钥示例模板，会进入 Git；
+- `configure.py`：根目录图形化配置程序。
 
-```powershell
-Copy-Item .env.example .env
+推荐直接打开图形界面：
+
+```text
+python configure.py
 ```
 
-macOS：
+或：
 
-```bash
-cp .env.example .env
+```text
+make config-ui
 ```
 
-如需真实 Agent 对话，在 `.env` 中设置：
+界面把字段分为“快速设置”“Agent Service 高级设置”“Mall Service 与数据库”，每个字段都提供用途、安全注意事项和取值范围说明。数据库用户名、用户密码、root 密码、MySQL 内部端口，以及 Web、Agent API、Mall API、MySQL 的宿主机访问端口都可以在界面中修改。选择 Docker Compose 或本地开发预设会自动填写相关内部地址。
 
-```dotenv
-OPENAI_API_KEY=你的密钥
-OPENAI_MODEL=gpt-4.1-mini
+模型供应商、模型名、Base URL、密钥、温度、最大输出和超时位于 `config/config.yaml` 的 `model` 段。任何提供 OpenAI 兼容 Chat Completions 接口的模型服务都可以使用：
+
+```yaml
+model:
+  provider: openai-compatible
+  name: ""
+  base_url: ""
+  api_key: "在这里填写你的密钥"
 ```
 
-不设置 `OPENAI_API_KEY` 时，三个服务和 `/status` 仍可正常启动；`POST /api/agent/v1/chat` 会返回 503。
+在图形化配置器填写 API 密钥和 Base URL 后，点击“测试连接并获取模型列表”。成功后，“模型名称”会变成可选择的模型下拉列表。也可以手动输入服务商提供的模型 ID。
+
+系统 Prompt 不写在 Python 源码中：导购 Agent 由 `agent.instructions_file` 指向 [prompts/shopping_agent.md](agent-service/prompts/shopping_agent.md)，新会话开场白 Agent 由 `agent.welcome_instructions_file` 指向 [prompts/welcome_agent.md](agent-service/prompts/welcome_agent.md)。
+
+FastAPI 路由控制层位于 `agent-service/app/api/`：路由接收前端请求后交给 `ChatController`，由控制器管理会话锁、加载与保存 `SQLiteSession`、调用 `AgentLoop`、整理推荐商品并返回响应。`main.py` 只负责应用启动、依赖装配、CORS 和挂载总路由。
+
+与大模型的 HTTP 连接独立封装在 `agent-service/app/llm/`：该模块读取 YAML 模型参数，创建 `AsyncOpenAI` 客户端并包装成 Agents SDK 的 `OpenAIChatCompletionsModel`。`agent.py` 不直接创建或配置模型 HTTP 客户端。
+
+真实密钥直接保存到本机 `config/config.yaml`，由服务启动时读取，不通过 `.env` 或启动进程环境加载。不要提交或分享这个实际配置文件。`model.api_key` 为空时，三个服务和 `/status` 仍可正常启动，但 `POST /api/agent/v1/chat` 会返回 503。
 
 ### 2. 启动、自检、停止
 
@@ -103,7 +127,7 @@ make stop
 - `/api/mall/health` 以及真实 MySQL 查询结果；
 - 根路径 `/` 的 Figma Make Demo 页面 HTTP 200；
 - `/status` 页面 HTTP 200；
-- MySQL 种子返回 3 个商品。
+- MySQL 种子返回 9 个商品，用于验证推荐卡片的横向滚动与多商品对比。
 
 ### 3. 访问
 
@@ -116,12 +140,32 @@ make stop
 - Mall Swagger：<http://localhost:8002/docs>
 - Mall 种子商品：<http://localhost:3000/api/mall/v1/products>
 
+### 多轮导购 API
+
+前端首次发送时生成 `conversation_id`，后续追问复用它：
+
+```http
+POST /api/agent/v1/chat
+Content-Type: application/json
+```
+
+```json
+{
+  "message": "再推荐一台更便宜、适合写代码的",
+  "conversation_id": "2f1d95bd-9f8d-4b91-b94c-2217be9db9a6",
+  "customer_id": 1
+}
+```
+
+Agent Service 使用 OpenAI Agents SDK 的 `SQLiteSession` 保存会话，并通过函数工具查询 Mall Service 的商品和订单。响应分别返回 `analysis`、`answer`、`next_questions`、`products` 与 `tool_calls`，前端据此显示分析气泡、Markdown 结果、下一步问题、可点击商品卡和工具轨迹。`history` 字段仅用于首次接入一个尚无服务端记录的旧会话或恢复本地历史。
+
+会话 SQLite 文件位于命名卷 `agent_data`，与 MySQL 数据卷分离。重启容器不会丢失会话；`make reset` 会同时删除 `mysql_data` 和 `agent_data`。
+
 ## Make 命令
 
 | 命令 | 说明 |
 | --- | --- |
 | `make help` | 显示命令 |
-| `make env` | 仅在 `.env` 不存在时从样例复制 |
 | `make install` | 自动识别平台并安装本地开发依赖 |
 | `make start` | 构建并后台启动 Docker 部署，等待 healthy |
 | `make stop` | 停止并移除容器，保留 MySQL 数据卷 |
@@ -220,22 +264,23 @@ Demo 开发地址为 <http://localhost:5173/>，状态页为 <http://localhost:5
 make test
 ```
 
-## 环境变量
+## 配置与运行期覆盖
 
-| 变量 | 默认值 | 说明 |
-| --- | --- | --- |
-| `WEB_PORT` | `3000` | 宿主机 Web 端口 |
-| `AGENT_SERVICE_PORT` | `8001` | 宿主机 Agent 端口 |
-| `MALL_SERVICE_PORT` | `8002` | 宿主机 Mall 端口 |
-| `MYSQL_PORT` | `3306` | 宿主机 MySQL 端口 |
-| `MYSQL_DATABASE` | `my_mall` | 数据库名 |
-| `MYSQL_USER` | `mall` | 应用数据库用户 |
-| `MYSQL_PASSWORD` | `mall_dev_password` | 开发密码，部署时必须替换 |
-| `MYSQL_ROOT_PASSWORD` | `root_dev_password` | 开发 root 密码，部署时必须替换 |
-| `OPENAI_API_KEY` | 空 | 未配置时 Agent 启动正常，对话接口 503 |
-| `OPENAI_MODEL` | `gpt-4.1-mini` | OpenAI Agents SDK 使用的模型 |
-| `APP_ENV` | `development` | 环境标识 |
-| `LOG_LEVEL` | `INFO` | 日志级别 |
+[config/config.yaml](config/config.yaml) 是 Agent Service 与 Mall Service 的统一启动配置，包含：
+
+- `service` / `agent` / `model` / `runtime`：Agent Service；
+- `mysql`：MySQL 主机、内部端口、数据库名、应用用户、用户密码、root 密码；
+- `deployment.host_ports`：Web、Agent API、Mall API、MySQL 的宿主机访问端口；
+- `mall`：Mall Service、CORS 与日志环境；
+- Prompt 路径、模型参数、会话上限和工具超时。
+
+Compose 会把 `config/config.yaml` 只读挂载到容器 `/config/config.yaml`。Agent 与 Mall Service 的模型密钥、数据库连接、接口地址、会话文件位置全部直接从该 YAML 读取。
+
+由于 Docker Compose 本身不能解析任意 YAML 结构，`scripts/compose.py` 会在启动 Docker 前读取同一份配置，把 MySQL 初始化密码和宿主机端口交给 Compose。它不会创建 `.env`，也不会让应用服务从进程环境读取模型密钥或业务配置。`make start` 会在 `config/config.yaml` 不存在时自动从示例复制。
+
+如果 `my-mall_mysql_data` 数据卷已经初始化，包装脚本会在启动时生成 `config/.runtime/mysql-accounts.sql`（已被 Git 忽略且只供本机使用），通过 MySQL 的 `--init-file` 在开放连接前幂等同步应用用户、数据库权限和 root 密码。因此修改数据库密码后运行 `make restart` 即可，不需要删除数据卷。该同步由 Make/包装脚本执行；直接运行原始 `docker compose up` 不会触发。
+
+`Makefile` 显式设置 `COMPOSE_DISABLE_ENV_FILE=1`，因此即使目录中误创建了 `.env`，`make start`/`make stop` 等命令也不会读取它。
 
 ## 自检失败排查
 
@@ -246,19 +291,22 @@ make check
 ```
 
 - `web` 离线：检查 `WEB_PORT`、Nginx 日志和容器状态。
-- `agent-service` 离线：检查 Python 依赖和 `app.main:app` 导入日志；无 OpenAI 密钥不会导致启动失败。
+- `agent-service` 离线：检查 Python 依赖、YAML 路径和 `app.main:app` 导入日志；模型配置为空不会导致启动失败。
 - `mall-service` 离线或 503：优先检查 MySQL 健康、数据库密码与初始化日志。
 - 修改了初始化 SQL 但旧卷没有重建：MySQL 不会自动重跑已执行脚本。备份数据后使用 `make reset`，或显式编写并执行迁移。
 
-完整的故障现象、原因、解决方案和验证命令见 [ERROR.md](ERROR.md)，包括 Docker Hub 拉取超时、Docker 引擎权限、Windows Make/PowerShell、npm、MySQL 初始化、OpenAI 密钥和 Codex 导出问题。
+完整的故障现象、原因、解决方案和验证命令见 [ERROR.md](ERROR.md)，包括 Docker Hub 拉取超时、Docker 引擎权限、Windows Make/PowerShell、npm、MySQL 初始化、模型配置和 Codex 导出问题。
 
 ## 当前边界
 
-当前已复原完整前台 Demo，但仍是产品原型而非生产商城：
+当前仍是产品原型而非生产商城：
 
-- OpenAI 对话已留出 API 与 Agents SDK 运行时，但尚未为 Agent 接入商品/订单工具。
-- Mall Service 目前是 mock，不含真实登录、库存、支付与并发控制。
-- 根路径 Demo 目前使用 Figma Make 自带的浏览器端 mock 数据，尚未切换到 Agent Service 和 Mall Service API。
+- 根路径工作台已经调用 Agent Service 进行多轮导购；商品推荐卡、商品详情、收藏和订单来自 Mall Service mock 接口。
+- Agent 工具当前只读查询商品和订单。下单、收藏和模拟付款由前端直接调用 Mall Service，不授予模型写操作能力。
+- `agent_loop.py` 通过 Agents SDK 的 `Runner.run` 执行 Reason → Act → Observe 循环；每轮工具结果会回到模型，直到生成最终回答或达到 `runtime.max_turns`。
+- 通用模型兼容性基于 OpenAI Agents SDK 的 `OpenAIChatCompletionsModel`；实际回答质量仍取决于所选模型、接口兼容性与网络。
+- Mall Service 仍是 mock，不含真实登录、库存并发、支付安全与物流履约。
+- 会话历史由 Agent Service 的 SQLite 卷保存，尚未加入用户鉴权、会话清理 API 或跨实例共享存储。
 - `/status` 是独立的系统状态入口，与 Demo 使用不同 HTML 入口和样式，避免 Tailwind/全局样式互相污染。
 - 生产前必须替换默认密码、限制 MySQL 外网暴露、增加 TLS、鉴权、备份和可观测性。
 

@@ -1,24 +1,29 @@
-COMPOSE ?= docker compose
-ENV_FILE ?= .env
+export COMPOSE_DISABLE_ENV_FILE := 1
 
 ifeq ($(OS),Windows_NT)
 	PLATFORM := windows
 	PS ?= powershell
 	SHELL := cmd.exe
-	ENV_SCRIPT := $(PS) -NoProfile -ExecutionPolicy Bypass -File scripts/env.ps1
+	PYTHON_BIN ?= python
+	CONFIG_SCRIPT := $(PS) -NoProfile -ExecutionPolicy Bypass -File scripts/config.ps1
 else
 	PLATFORM := unix
 	SHELL := /bin/sh
-	ENV_SCRIPT := bash scripts/env.sh
+	PYTHON_BIN ?= python3
+	CONFIG_SCRIPT := bash scripts/config.sh
 endif
+
+COMPOSE := $(PYTHON_BIN) scripts/compose.py
 
 .DEFAULT_GOAL := help
 
-.PHONY: help env install install-win install-mac start stop restart check check-win check-mac ps logs test docker-build reset
+.PHONY: help config config-ui install install-win install-mac start stop restart check check-win check-mac ps logs test docker-build reset
 
 help:
 	@echo "my-mall commands"
 	@echo "  make install      Install local development dependencies (Windows/macOS auto-detect)"
+	@echo "  make config       Create config/config.yaml from the example if missing"
+	@echo "  make config-ui    Open the graphical configuration program"
 	@echo "  make start        Build images and start all services with Docker Compose"
 	@echo "  make stop         Stop and remove containers (MySQL data volume is kept)"
 	@echo "  make restart      Restart the deployment"
@@ -28,8 +33,11 @@ help:
 	@echo "  make test         Run local tests and the web production build"
 	@echo "  make reset        Remove containers AND the local MySQL data volume"
 
-env:
-	@$(ENV_SCRIPT)
+config:
+	@$(CONFIG_SCRIPT)
+
+config-ui: config
+	$(PYTHON_BIN) configure.py
 
 install:
 ifeq ($(PLATFORM),windows)
@@ -44,11 +52,11 @@ install-win:
 install-mac:
 	bash scripts/install.sh
 
-start: env
-	$(COMPOSE) --env-file "$(ENV_FILE)" up -d --build --wait
+start: config
+	$(COMPOSE) up -d --build --wait
 
-stop: env
-	$(COMPOSE) --env-file "$(ENV_FILE)" down
+stop:
+	$(COMPOSE) down
 
 restart: stop start
 
@@ -65,11 +73,11 @@ check-win:
 check-mac:
 	bash scripts/check.sh
 
-ps: env
-	$(COMPOSE) --env-file "$(ENV_FILE)" ps
+ps:
+	$(COMPOSE) ps
 
-logs: env
-	$(COMPOSE) --env-file "$(ENV_FILE)" logs -f --tail=200
+logs:
+	$(COMPOSE) logs -f --tail=200
 
 test:
 ifeq ($(PLATFORM),windows)
@@ -78,9 +86,9 @@ else
 	bash scripts/test.sh
 endif
 
-docker-build: env
-	$(COMPOSE) --env-file "$(ENV_FILE)" build
+docker-build:
+	$(COMPOSE) build
 
-reset: env
-	$(COMPOSE) --env-file "$(ENV_FILE)" down -v --remove-orphans
+reset:
+	$(COMPOSE) down -v --remove-orphans
 

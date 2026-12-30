@@ -3,7 +3,7 @@ import path from "node:path";
 
 import tailwindcss from "@tailwindcss/vite";
 import react from "@vitejs/plugin-react";
-import { defineConfig, loadEnv, type Plugin } from "vite";
+import { defineConfig, type Plugin } from "vite";
 
 const projectRoot = fileURLToPath(new URL(".", import.meta.url));
 
@@ -69,10 +69,9 @@ function healthEndpoint(): Plugin {
   };
 }
 
-export default defineConfig(({ mode }) => {
-  const env = loadEnv(mode, process.cwd(), "");
-  const agentTarget = env.AGENT_SERVICE_URL || "http://127.0.0.1:8001";
-  const mallTarget = env.MALL_SERVICE_URL || "http://127.0.0.1:8002";
+export default defineConfig(() => {
+  const agentTarget = "http://127.0.0.1:8001";
+  const mallTarget = "http://127.0.0.1:8002";
 
   return {
     build: {

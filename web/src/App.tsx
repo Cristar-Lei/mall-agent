@@ -1,6 +1,29 @@
 import Share, { SharedView, type Line } from "./Share";
 import useConversations, { type Chat, type ChatPage } from "./Conversations";
-import { useState, useRef, useEffect } from "react";
+import AnswerRenderer from "./components/AnswerRenderer";
+import {
+  useState,
+  useRef,
+  useEffect,
+} from "react";
+import {
+  AgentRequestError,
+  generateWelcome,
+  sendAgentMessage,
+  type AgentHistoryMessage,
+} from "./services/agent";
+import {
+  addFavorite,
+  createOrder,
+  deleteOrder,
+  listFavorites,
+  listOrders,
+  listProducts,
+  payOrder,
+  removeFavorite,
+  type ApiOrder,
+  type ApiProduct,
+} from "./services/mall";
 import {
   ShoppingBag,
   Sparkles,
@@ -15,7 +38,6 @@ import {
   PanelLeft,
   PanelRight,
   Ellipsis,
-  Bot,
   ChevronDown,
   ChevronRight,
   ArrowLeft,
@@ -34,67 +56,280 @@ import {
   Trash2,
 } from "lucide-react";
 
-const products = [
+type UiProduct = {
+  id: number;
+  name: string;
+  brand: string;
+  summary: string;
+  cpu: string;
+  gpu: string;
+  memoryGb: number;
+  storageGb: number;
+  price: number;
+  label: string;
+  screen: string;
+  reason: string;
+  image: string;
+};
+
+type Turn = {
+  id: string;
+  question: string;
+  analysis: string;
+  answer: string;
+  products: UiProduct[];
+  nextQuestions: string[];
+  tools: string[];
+  status: "loading" | "done" | "error";
+};
+
+type UiOrder = {
+  id: number;
+  orderNo: string;
+  item: number;
+  status: string;
+  totalAmount: number;
+  createdAt: string;
+};
+
+const demoProducts: UiProduct[] = [
   {
+    id: 1,
     name: "联想 拯救者 Y7000P",
+    brand: "联想",
+    summary: "兼顾代码编译、Docker 多任务与 3A 游戏体验。",
     cpu: "i7-14650HX",
     gpu: "RTX 4060",
+    memoryGb: 32,
+    storageGb: 1024,
     price: 7999,
     label: "综合首选",
     screen: "16 英寸 2.5K 165Hz",
     reason: "多核性能强，编译和多任务处理更快，兼顾大型游戏。",
+    image: "/0.webp",
   },
   {
+    id: 2,
     name: "华硕 天选 5 Pro",
+    brand: "华硕",
+    summary: "与首选相近的核心配置，价格更低。",
     cpu: "R9-7940HX",
     gpu: "RTX 4060",
+    memoryGb: 32,
+    storageGb: 1024,
     price: 7499,
     label: "高性价比",
     screen: "16 英寸 2.5K 165Hz",
     reason: "同样配备 32GB 内存和 RTX 4060，比首选省 500 元。",
+    image: "/1.webp",
   },
   {
+    id: 3,
     name: "惠普 暗影精灵 10",
+    brand: "惠普",
+    summary: "更高规格独显与高刷新率屏幕，面向游戏优先用户。",
     cpu: "i7-14650HX",
     gpu: "RTX 4070",
+    memoryGb: 32,
+    storageGb: 1024,
     price: 8499,
     label: "游戏优选",
     screen: "16.1 英寸 2.5K 240Hz",
     reason: "显卡性能更强，适合高画质 3A 游戏和高刷新率竞技游戏。",
-  },
-];
-const threads = [
-  {
-    name: "开发 + 游戏笔记本",
-    title: "挑一台适合开发和游戏的笔记本",
-    ask: "想买一台笔记本，平时写代码、跑 Docker，偶尔玩 3A 游戏，预算 8000 元左右，有什么推荐？",
-    answer:
-      "明白了！开发和游戏都要兼顾，我会重点关注 CPU 多核性能、内存容量和独显性能，帮你筛选合适的机型。",
-    type: 0,
-  },
-  {
-    name: "给父母买空调",
-    title: "给父母买空调",
-    ask: "给父母的卧室买空调，15 平米左右，想要安静省电。",
-    answer: "建议选 1.5 匹新一级能效变频挂机，优先考虑有防直吹模式、低噪音和大字遥控器的机型。",
-    type: 1,
-  },
-  {
-    name: "订单物流咨询",
-    title: "订单物流咨询",
-    ask: "如何查看订单物流？",
-    answer: "请先打开「我的订单」查看订单状态。草稿还未提交，商品发货后才会有物流单号。",
-    type: 2,
+    image: "/2.webp",
   },
 ];
 const currency = (amount: number) => "¥" + amount.toLocaleString("en-US");
-const money = (i: number) => currency(products[i].price);
-const questions = ["对比这三款", "哪款更适合开发？", "有更便宜的吗？"];
+
+function compareButtonLabel(count: number) {
+  return count > 1 ? "对比下" : "";
+}
+
+function toUiProduct(product: ApiProduct): UiProduct {
+  const image =
+    product.images.find((item) => item.is_primary)?.url ||
+    product.images[0]?.url ||
+    `/${Math.max(0, product.id - 1)}.webp`;
+  return {
+    id: product.id,
+    name: product.name,
+    brand: product.brand,
+    summary: product.summary || "",
+    cpu: product.cpu || "参数待确认",
+    gpu: product.gpu || "参数待确认",
+    memoryGb: product.memory_gb || 0,
+    storageGb: product.storage_gb || 0,
+    price: Number(product.price),
+    label: product.recommendation_label || "推荐",
+    screen: product.screen_description || "屏幕参数待确认",
+    reason:
+      product.recommendation_reason ||
+      product.summary ||
+      "当前商品暂未提供推荐说明。",
+    image,
+  };
+}
+
+function toUiOrder(order: ApiOrder, catalog: UiProduct[]): UiOrder {
+  const item = order.items[0];
+  const productIndex = item
+    ? catalog.findIndex((product) => product.id === item.product_id)
+    : -1;
+  return {
+    id: order.id,
+    orderNo: order.order_no,
+    item: Math.max(0, productIndex),
+    status: order.status,
+    totalAmount: Number(order.total_amount),
+    createdAt: order.created_at,
+  };
+}
+
+function storageLabel(product: UiProduct) {
+  if (product.storageGb >= 1024 && product.storageGb % 1024 === 0) {
+    return `${product.storageGb / 1024}TB`;
+  }
+  return `${product.storageGb}GB`;
+}
+
+function toolName(name: string) {
+  return (
+    {
+      search_products: "商品目录检索",
+      get_product_details: "读取商品详情",
+      list_orders: "订单状态查询",
+    }[name] || "业务工具"
+  );
+}
+
+function orderStatusLabel(status: string) {
+  return (
+    {
+      draft: "草稿",
+      unpaid: "未付款",
+      paid: "已付款",
+      shipped: "已发货",
+      completed: "已完成",
+      cancelled: "已取消",
+      refunded: "已退款",
+    }[status] || status
+  );
+}
+
+function RecommendationRail({
+  items,
+  catalog,
+  ariaLabel,
+  favoriteIndices,
+  detailOpen,
+  selectedIndex,
+  onInspect,
+  onFavorite,
+}: {
+  items: UiProduct[];
+  catalog: UiProduct[];
+  ariaLabel: string;
+  favoriteIndices: number[];
+  detailOpen: boolean;
+  selectedIndex: number;
+  onInspect: (productIndex: number) => void;
+  onFavorite: (productIndex: number) => void;
+}) {
+  const rail = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const container = rail.current;
+    if (!container) return;
+    const foundScroller = container.querySelector<HTMLDivElement>(".cards");
+    if (!foundScroller) return;
+    const scroller: HTMLDivElement = foundScroller;
+    function moveHorizontally(event: WheelEvent) {
+      if (scroller.scrollWidth <= scroller.clientWidth) return;
+      if (!event.deltaY && !event.deltaX) return;
+      const unit =
+        event.deltaMode === 1
+          ? 24
+          : event.deltaMode === 2
+            ? scroller.clientWidth
+            : 1;
+      const delta =
+        Math.abs(event.deltaX) > Math.abs(event.deltaY)
+          ? event.deltaX
+          : event.deltaY;
+      scroller.scrollLeft += delta * unit;
+      event.preventDefault();
+    }
+    container.addEventListener("wheel", moveHorizontally, { passive: false });
+    return () => container.removeEventListener("wheel", moveHorizontally);
+  }, []);
+
+  return (
+    <div
+      ref={rail}
+      className="product-rail"
+      tabIndex={0}
+      aria-label={`${ariaLabel}，鼠标在卡片区域内滚动即可左右浏览`}
+    >
+      <div className="cards">
+        {items.map((item) => {
+          const productIndex = catalog.findIndex((product) => product.id === item.id);
+          const favorite = favoriteIndices.includes(productIndex);
+          return (
+            <article
+              key={item.id}
+              className={
+                detailOpen && productIndex >= 0 && selectedIndex === productIndex
+                  ? "viewing"
+                  : ""
+              }
+            >
+              <div className="flex items-center justify-between">
+                <small>{item.label}</small>
+                {productIndex >= 0 && (
+                  <button
+                    aria-label="收藏商品"
+                    aria-pressed={favorite}
+                    onClick={() => onFavorite(productIndex)}
+                  >
+                    <Heart size={17} fill={favorite ? "#fa6578" : "none"} />
+                  </button>
+                )}
+              </div>
+              <button
+                onClick={() => {
+                  if (productIndex >= 0) onInspect(productIndex);
+                }}
+                className="product-link block w-full text-left"
+                disabled={productIndex < 0}
+              >
+                <img src={item.image} alt={item.name} />
+                <h3>{item.name}</h3>
+                <div className="spec">
+                  {item.cpu} · {item.gpu}
+                  <br />
+                  {item.memoryGb}GB · {storageLabel(item)} SSD
+                </div>
+                <div className="flex justify-between items-center">
+                  <b>{currency(item.price)}</b>
+                  <ChevronRight size={16} />
+                </div>
+              </button>
+            </article>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
+function newConversationId() {
+  return (
+    globalThis.crypto?.randomUUID?.() ||
+    `conv-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`
+  );
+}
 function Avatar() {
   return (
-    <div className="bot">
-      <Bot size={22} />
-    </div>
+    <img className="bot assistant-avatar" src="/assistant-avatar.webp" alt="恩静" />
   );
 }
 function User() {
@@ -115,13 +350,55 @@ function User() {
 }
 type ListPage = "我的收藏" | "我的订单";
 
-const blank: Chat = {
-  name: "新会话",
-  title: "新会话",
-  ask: "",
-  answer: "你好，我是智选助手。你想选购什么商品？可以告诉我用途和预算。",
-  type: 3,
-};
+const WELCOME_PENDING = "稍等会，恩静马上为您服务";
+const coldStartQuestions = [
+  "帮我挑一台适合写代码的笔记本",
+  "预算 8000 元，偶尔玩 3A 游戏，怎么选？",
+];
+
+function createBlankChat(): Chat {
+  return {
+    name: "新会话",
+    title: "新会话",
+    ask: "",
+    answer: WELCOME_PENDING,
+    type: 3,
+  };
+}
+
+const CHAT_STORAGE_KEY = "my-mall-conversations-v2";
+const LEGACY_CHAT_STORAGE_KEY = "my-mall-conversations-v1";
+const legacySampleAsks = new Set([
+  "想买一台笔记本，平时写代码、跑 Docker，偶尔玩 3A 游戏，预算 8000 元左右，有什么推荐？",
+  "预算 7500 元左右，想找一台性价比高、性能均衡的笔记本。",
+  "可以帮我看看最近的订单状态吗？",
+]);
+
+function loadStoredChats(): Chat[] {
+  try {
+    const raw =
+      localStorage.getItem(CHAT_STORAGE_KEY) ||
+      localStorage.getItem(LEGACY_CHAT_STORAGE_KEY);
+    if (!raw) return [createBlankChat()];
+    const parsed: unknown = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [createBlankChat()];
+    const valid = parsed.filter(
+      (item): item is Chat =>
+        Boolean(item) &&
+        typeof item === "object" &&
+        typeof (item as Chat).name === "string" &&
+        typeof (item as Chat).title === "string" &&
+        typeof (item as Chat).answer === "string" &&
+        typeof (item as Chat).type === "number" &&
+        !(item as Chat).removed &&
+        !legacySampleAsks.has((item as Chat).ask),
+    );
+    return valid.length ? valid : [createBlankChat()];
+  } catch {
+    return [createBlankChat()];
+  }
+}
+
 export default function App() {
   const [hash, setHash] = useState(location.hash);
   useEffect(() => {
@@ -133,18 +410,26 @@ export default function App() {
 }
 function Workspace() {
   const [sharing, shareMode] = useState(false);
-  const [chats, setChats] = useState<Chat[]>(threads),
+  const [chats, setChats] = useState<Chat[]>(loadStoredChats),
     [active, change] = useState(0),
-    [messages, setMessages] = useState<Record<number, string[][]>>({});
+    [messages, setMessages] = useState<Record<number, Turn[]>>({}),
+    [conversationIds, setConversationIds] = useState<Record<number, string>>({});
+  const [products, setProducts] = useState<UiProduct[]>(demoProducts);
   const [selected, select] = useState(0),
-    [favorites, fav] = useState<number[]>([]),
-    [orders, order] = useState<{ id: number; item: number }[]>([]);
+    [favorites, setFavorites] = useState<number[]>([]),
+    [orders, setOrders] = useState<UiOrder[]>([]);
+  const [dataNotice, setDataNotice] = useState("");
   const [comparison, compare] = useState(0);
   const [checkedIds, setCheckedIds] = useState<number[]>([]);
   const [removeId, setRemoveId] = useState<number | null>(null);
   const [fromSelection, setFromSelection] = useState(false);
+  const [creatingOrder, setCreatingOrder] = useState(false);
+  const [paying, setPaying] = useState(false);
   const checkedOrders = orders.filter((o) => checkedIds.includes(o.id));
-  const checkedTotal = checkedOrders.reduce((sum, o) => sum + products[o.item].price, 0);
+  const checkedTotal = checkedOrders.reduce(
+    (sum, o) => sum + (products[o.item]?.price || o.totalAmount),
+    0,
+  );
   const [modal, open] = useState(""),
     [draft, write] = useState(""),
     [tools, expand] = useState(false),
@@ -158,12 +443,25 @@ function Workspace() {
   const currentList =
     right === "收银台" ? "我的订单" : right === "商品详情" || right === "订单详情" ? back : right;
   const feed = useRef<HTMLDivElement>(null),
-    input = useRef<HTMLTextAreaElement>(null);
+    input = useRef<HTMLTextAreaElement>(null),
+    welcomeStarted = useRef(new Set<number>());
   const chat = chats[active],
     shopping = chat.type === 0,
-    history = messages[active] || [],
-    product = products[selected],
+    history: Turn[] = messages[active] || [],
+    product = products[selected] || products[0],
     result = orders.find((o) => o.item === selected);
+  const sending = history.some((turn) => turn.status === "loading");
+  const latestDone = [...history].reverse().find((turn) => turn.status === "done");
+  const isFreshConversation = !chat.ask && history.length === 0;
+  const compareProducts = latestDone
+    ? latestDone.products
+    : shopping
+      ? products
+      : [];
+  const bottomQuestions = isFreshConversation ? coldStartQuestions : [];
+  function money(i: number) {
+    return currency(products[i]?.price || 0);
+  }
   const mobileTab =
     left || right === "归档" || right === "文件夹"
       ? "会话"
@@ -196,6 +494,75 @@ function Workspace() {
       desktop.removeEventListener("change", resizeNav);
     };
   }, []);
+  useEffect(() => {
+    const controller = new AbortController();
+    async function loadBusinessData() {
+      let catalog = demoProducts;
+      const notices: string[] = [];
+      try {
+        const remoteProducts = await listProducts({}, controller.signal);
+        if (remoteProducts.length) {
+          catalog = remoteProducts.map(toUiProduct).sort((a, b) => a.id - b.id);
+          setProducts(catalog);
+        }
+      } catch {
+        if (!controller.signal.aborted) {
+          notices.push("Mall Service 暂不可用，当前先显示内置演示商品。");
+        }
+      }
+      if (controller.signal.aborted) return;
+
+      const [favoriteResult, orderResult] = await Promise.allSettled([
+        listFavorites(1, controller.signal),
+        listOrders(1, controller.signal),
+      ]);
+      if (controller.signal.aborted) return;
+      if (favoriteResult.status === "fulfilled") {
+        setFavorites(
+          favoriteResult.value
+            .map((item) => catalog.findIndex((product) => product.id === item.id))
+            .filter((index) => index >= 0),
+        );
+      } else {
+        notices.push("收藏列表加载失败。");
+      }
+      if (orderResult.status === "fulfilled") {
+        setOrders(orderResult.value.map((item) => toUiOrder(item, catalog)));
+      } else {
+        notices.push("订单列表加载失败。");
+      }
+      setDataNotice(notices.join(" "));
+    }
+    void loadBusinessData();
+    return () => controller.abort();
+  }, []);
+  useEffect(() => {
+    try {
+      localStorage.setItem(
+        CHAT_STORAGE_KEY,
+        JSON.stringify(chats.filter((item) => !item.removed)),
+      );
+    } catch {
+      // Local storage may be unavailable in private or restricted contexts.
+    }
+  }, [chats]);
+  useEffect(() => {
+    chats.forEach((item, index) => {
+      if (
+        item.answer === WELCOME_PENDING &&
+        !conversationIds[index] &&
+        !welcomeStarted.current.has(index)
+      ) {
+        welcomeStarted.current.add(index);
+        const conversationId = newConversationId();
+        setConversationIds((current) => ({
+          ...current,
+          [index]: conversationId,
+        }));
+        void loadWelcome(index, conversationId);
+      }
+    });
+  }, []);
   const checkoutOrders = fromSelection ? checkedOrders : result ? [result] : [];
   const returnLabel = fromSelection ? "返回我的订单" : "返回订单详情";
   function returnFromCheckout() {
@@ -226,10 +593,53 @@ function Workspace() {
     open("");
     if (innerWidth <= 1080) nav(false);
   }
+  async function loadWelcome(chatIndex: number, conversationId: string) {
+    try {
+      const response = await generateWelcome(
+        conversationId,
+        newConversationId(),
+      );
+      setChats((current) =>
+        current.map((item, index) =>
+          index === chatIndex && item.answer === WELCOME_PENDING
+            ? { ...item, answer: response.greeting }
+            : item,
+        ),
+      );
+    } catch (error) {
+      const fallback =
+        error instanceof AgentRequestError && error.status === 503
+          ? "你好，我是恩静。当前模型还没有完成配置，不过你可以先直接告诉我需求。"
+          : "你好，我是恩静。开场白暂时没有生成成功，但你可以直接开始聊。";
+      setChats((current) =>
+        current.map((item, index) =>
+          index === chatIndex && item.answer === WELCOME_PENDING
+            ? { ...item, answer: fallback }
+            : item,
+        ),
+      );
+    }
+  }
   function newChat() {
-    setChats([...chats, blank]);
-    switchChat(chats.length);
+    const chatIndex = chats.length;
+    const conversationId = newConversationId();
+    setConversationIds((current) => ({
+      ...current,
+      [chatIndex]: conversationId,
+    }));
+    setChats([...chats, createBlankChat()]);
+    switchChat(chatIndex);
+    void loadWelcome(chatIndex, conversationId);
     input.current?.focus();
+  }
+  function clearFollowups() {
+    setMessages((current) => ({ ...current, [active]: [] }));
+    setConversationIds((current) => {
+      const next = { ...current };
+      delete next[active];
+      return next;
+    });
+    toggle(false);
   }
   function recommendations() {
     const i = chats.findIndex((c) => c.type === 0 && !c.archived && !c.removed);
@@ -237,8 +647,15 @@ function Workspace() {
       switchChat(i);
       return;
     }
-    setChats([...chats, threads[0]]);
-    switchChat(chats.length);
+    const chatIndex = chats.length;
+    const conversationId = newConversationId();
+    setConversationIds((current) => ({
+      ...current,
+      [chatIndex]: conversationId,
+    }));
+    setChats([...chats, createBlankChat()]);
+    switchChat(chatIndex);
+    void loadWelcome(chatIndex, conversationId);
     if (innerWidth > 800) panel("商品详情");
   }
   const sessions = useConversations({
@@ -256,74 +673,244 @@ function Workspace() {
       setChats(chats.map((c, i) => (ids.includes(i) ? { ...c, ...fields } : c)));
     },
     remove(ids) {
-      // Keep stable indices for the remaining conversations and their message histories.
-      const next = chats.map((c, i) => (ids.includes(i) ? { ...blank, removed: true } : c));
-      const remaining = { ...messages };
-      ids.forEach((i) => delete remaining[i]);
-      setMessages(remaining);
-      if (ids.includes(active)) {
-        let replacement = next.findIndex((c) => !c.removed && !c.archived);
-        if (replacement < 0) {
-          replacement = next.length;
-          next.push(blank);
+      const removedIds = new Set(ids);
+      const remainingEntries = chats
+        .map((item, oldIndex) => ({ item, oldIndex }))
+        .filter(({ item, oldIndex }) => !removedIds.has(oldIndex) && !item.removed);
+      const remainingChats = remainingEntries.map(({ item }) => item);
+      const remainingMessages: Record<number, Turn[]> = {};
+      const remainingConversationIds: Record<number, string> = {};
+      remainingEntries.forEach(({ oldIndex }, newIndex) => {
+        if (messages[oldIndex]) remainingMessages[newIndex] = messages[oldIndex];
+        if (conversationIds[oldIndex]) {
+          remainingConversationIds[newIndex] = conversationIds[oldIndex];
         }
-        switchChat(replacement, true);
+      });
+      let replacementWelcome: { index: number; conversationId: string } | null = null;
+      let nextActive = remainingEntries.findIndex(({ oldIndex }) => oldIndex === active);
+      if (ids.includes(active)) {
+        nextActive = remainingChats.findIndex((item) => !item.archived);
+        if (nextActive < 0) {
+          nextActive = remainingChats.length;
+          remainingChats.push(createBlankChat());
+          replacementWelcome = {
+            index: nextActive,
+            conversationId: newConversationId(),
+          };
+          remainingConversationIds[nextActive] = replacementWelcome.conversationId;
+        }
+        shareMode(false);
+        setBack(null);
+        write("");
+        toggle(false);
+        open("");
+        panel(
+          remainingChats[nextActive]?.type === 0 && innerWidth > 800
+            ? "商品详情"
+            : null,
+        );
+        if (innerWidth <= 1080) nav(false);
       }
-      setChats(next);
+      change(Math.max(0, nextActive));
+      setMessages(remainingMessages);
+      setConversationIds(remainingConversationIds);
+      setChats(remainingChats);
+      if (replacementWelcome) {
+        void loadWelcome(
+          replacementWelcome.index,
+          replacementWelcome.conversationId,
+        );
+      }
     },
   });
   function shareLines() {
     const lines: Line[] = [];
     if (chat.ask) lines.push(["我", chat.ask]);
-    lines.push(["智选助手", chat.answer]);
+    lines.push(["恩静", chat.answer]);
     if (shopping) {
       lines.push([
-        "智选助手",
-        "为你筛选出 3 款符合需求的笔记本，推荐如下：\n" +
+        "恩静",
+        `为你筛选出 ${products.length} 款符合需求的笔记本，推荐如下：\n` +
           products
-            .map((p, i) => `${p.name} · ${p.cpu} · ${p.gpu} · 32GB · 1TB SSD · ${money(i)}`)
+            .map(
+              (p, i) =>
+                `${p.name} · ${p.cpu} · ${p.gpu} · ${p.memoryGb}GB · ${storageLabel(p)} SSD · ${money(i)}`,
+            )
             .join("\n"),
       ]);
       lines.push([
-        "智选助手",
-        "更推荐联想拯救者 Y7000P，多核性能强、散热稳定，开发和游戏体验更均衡。",
+        "恩静",
+        "以上为 Mall Service 当前返回的候选商品，可在会话中继续追问比较。",
       ]);
     }
-    history.forEach(([q, a]) => lines.push(["我", q], ["智选助手", a]));
+    history
+      .filter((turn) => turn.status === "done")
+      .forEach((turn) => lines.push(["我", turn.question], ["恩静", turn.answer]));
     return lines;
   }
-  function send(q: string) {
-    q = q.trim();
-    if (!q) return;
-    write("");
-    let reply = "你想买什么商品？告诉我预算和使用场景，我可以帮你挑选合适的型号。";
-    if (/订单|物流/.test(q))
-      reply = orders.length
-        ? `最近一笔订单是${products[orders[0].item].name}，金额为 ${money(orders[0].item)}。这笔订单仍是草稿，暂无物流信息。`
-        : "你还没有订单。可以先在商品详情页选择心仪的商品。";
-    else if (/空调/.test(q) || chat.type === 1) reply = threads[1].answer;
-    else if (shopping || /笔记本|电脑/.test(q)) {
-      if (!shopping) {
-        recommendations();
-        return;
-      }
-      reply = /便宜|预算|省钱/.test(q)
-        ? "推荐华硕天选 5 Pro，¥7,499 是三款中最低价。" + products[1].reason
-        : /游戏|显卡/.test(q)
-          ? "游戏优先选惠普暗影精灵 10。" + products[2].reason
-          : /对比|区别/.test(q)
-            ? "三款都配备 32GB 内存和 1TB 固态。联想适合开发与游戏兼顾；华硕便宜 500 元；惠普贵 500 元，升级到 RTX 4070 和 240Hz 屏幕。"
-            : "开发首选联想拯救者 Y7000P，i7-14650HX 配合 32GB 内存，适合同时运行 IDE、Docker 和多个浏览器窗口。";
+
+  function historyForAgent(): AgentHistoryMessage[] {
+    const items: AgentHistoryMessage[] = [];
+    if (chat.ask && chat.answer) {
+      items.push(
+        { role: "user", content: chat.ask },
+        {
+          role: "assistant",
+          content: [chat.analysis, chat.answer].filter(Boolean).join("\n\n"),
+        },
+      );
     }
-    setMessages({ ...messages, [active]: [...history, [q, reply]] });
-    if (chat.type === 3 && !chat.renamed && !history.length)
-      setChats(chats.map((c, i) => (i === active ? { ...c, title: q, name: q.slice(0, 14) } : c)));
+    history
+      .filter((turn) => turn.status === "done")
+      .forEach((turn) => {
+        items.push(
+          { role: "user", content: turn.question },
+          {
+            role: "assistant",
+            content: [turn.analysis, turn.answer].filter(Boolean).join("\n\n"),
+          },
+        );
+      });
+    return items;
   }
+
+  async function send(value: string) {
+    const question = value.trim();
+    if (!question || sending) return;
+    const chatIndex = active;
+    const turnId = newConversationId();
+    const requestHistory = historyForAgent().slice(-40);
+    const conversationId = conversationIds[chatIndex] || newConversationId();
+    write("");
+    setMessages((current) => ({
+      ...current,
+      [chatIndex]: [
+        ...(current[chatIndex] || []),
+        {
+          id: turnId,
+          question,
+          analysis: "",
+          answer: "",
+          products: [],
+          nextQuestions: [],
+          tools: [],
+          status: "loading",
+        },
+      ],
+    }));
+
+    const controller = new AbortController();
+    const timeout = window.setTimeout(() => controller.abort(), 90_000);
+    try {
+      const response = await sendAgentMessage(
+        {
+          message: question,
+          conversation_id: conversationId,
+          customer_id: 1,
+          history: requestHistory,
+        },
+        controller.signal,
+      );
+      const recommended = response.products
+        .map(toUiProduct)
+        .sort((a, b) => a.id - b.id);
+      setConversationIds((current) => ({
+        ...current,
+        [chatIndex]: response.conversation_id,
+      }));
+      setMessages((current) => ({
+        ...current,
+        [chatIndex]: (current[chatIndex] || []).map((turn) =>
+          turn.id === turnId
+            ? {
+                ...turn,
+                analysis:
+                  response.analysis || "明白了，我会结合你的需求继续梳理和筛选。",
+                answer: response.answer,
+                products: recommended,
+                nextQuestions: (response.next_questions || []).slice(0, 3),
+                tools: response.tool_calls,
+                status: "done",
+              }
+            : turn,
+        ),
+      }));
+      if (chat.type === 3 && !chat.renamed && !history.length) {
+        setChats((current) =>
+          current.map((item, index) =>
+            index === chatIndex
+              ? { ...item, title: question, name: question.slice(0, 14) }
+              : item,
+          ),
+        );
+      }
+    } catch (error) {
+      const message =
+        error instanceof DOMException && error.name === "AbortError"
+          ? "请求超过 90 秒，尚未收到模型回复。请稍后重试。"
+          : error instanceof AgentRequestError
+            ? error.message
+            : "导购服务暂时不可用，请稍后重试。";
+      setMessages((current) => ({
+        ...current,
+        [chatIndex]: (current[chatIndex] || []).map((turn) =>
+          turn.id === turnId
+            ? { ...turn, answer: message, status: "error" }
+            : turn,
+        ),
+      }));
+    } finally {
+      window.clearTimeout(timeout);
+    }
+  }
+
   function checkout(i: number) {
     setFromSelection(false);
     select(i);
     open("");
     panel("收银台");
+  }
+  async function placeOrder(openCheckout: boolean) {
+    const productIndex = selected;
+    setCreatingOrder(true);
+    setDataNotice("");
+    try {
+      const apiOrder = await createOrder(products[productIndex].id, 1);
+      const created = toUiOrder(apiOrder, products);
+      setOrders((current) => [created, ...current.filter((item) => item.id !== created.id)]);
+      open("");
+      if (openCheckout) checkout(productIndex);
+      else showList("我的订单");
+    } catch (error) {
+      setDataNotice(
+        error instanceof Error ? error.message : "创建订单失败，请稍后重试。",
+      );
+    } finally {
+      setCreatingOrder(false);
+    }
+  }
+  async function payCurrentOrders() {
+    const targets = (fromSelection ? checkedOrders : result ? [result] : []).filter(
+      (item) => item.status === "unpaid",
+    );
+    if (!targets.length || paying) return;
+    setPaying(true);
+    setDataNotice("");
+    try {
+      const paid = await Promise.all(targets.map((item) => payOrder(item.id)));
+      const paidById = new Map(
+        paid.map((item) => [item.id, toUiOrder(item, products)]),
+      );
+      setOrders((current) =>
+        current.map((item) => paidById.get(item.id) || item),
+      );
+    } catch (error) {
+      setDataNotice(
+        error instanceof Error ? error.message : "模拟付款失败，请稍后重试。",
+      );
+    } finally {
+      setPaying(false);
+    }
   }
   function showList(page: ListPage | ChatPage) {
     open("");
@@ -335,12 +922,29 @@ function Workspace() {
     setRemoveId(id);
     open(`${id === null ? "清空" : "删除"}${right === "我的收藏" ? "收藏" : "订单"}`);
   }
-  function confirmRemoval() {
+  async function confirmRemoval() {
     if (right === "我的收藏") {
-      fav(removeId === null ? [] : favorites.filter((i) => i !== removeId));
+      const targets = removeId === null ? favorites : favorites.filter((i) => i === removeId);
+      const results = await Promise.allSettled(
+        targets.map((index) => removeFavorite(products[index].id)),
+      );
+      const removed = targets.filter((_, index) => results[index].status === "fulfilled");
+      setFavorites((current) => current.filter((index) => !removed.includes(index)));
+      if (removed.length !== targets.length) {
+        setDataNotice("部分收藏未能从 Mall Service 移除，请稍后重试。");
+      }
     } else if (right === "我的订单") {
-      order(removeId === null ? [] : orders.filter((o) => o.id !== removeId));
-      setCheckedIds(removeId === null ? [] : checkedIds.filter((id) => id !== removeId));
+      const targets = removeId === null ? orders : orders.filter((o) => o.id === removeId);
+      const results = await Promise.allSettled(
+        targets.map((item) => deleteOrder(item.id)),
+      );
+      const removed = targets.filter((_, index) => results[index].status === "fulfilled");
+      const removedIds = new Set(removed.map((item) => item.id));
+      setOrders((current) => current.filter((item) => !removedIds.has(item.id)));
+      setCheckedIds((current) => current.filter((id) => !removedIds.has(id)));
+      if (removed.length !== targets.length) {
+        setDataNotice("部分订单未能从 Mall Service 删除，请稍后重试。");
+      }
     }
     open("");
   }
@@ -364,10 +968,12 @@ function Workspace() {
   function productInfo(i: number) {
     return (
       <>
-        <img className="w-16 rounded-xl" src={`/${i}.webp`} alt="" />
+        <img className="w-16 rounded-xl" src={products[i].image} alt="" />
         <span className="grow font-medium">
           {products[i].name}
-          <span className="block text-xs text-slate-500 my-1">{products[i].gpu} · 32GB · 1TB</span>
+          <span className="block text-xs text-slate-500 my-1">
+            {products[i].gpu} · {products[i].memoryGb}GB · {storageLabel(products[i])}
+          </span>
           <b className="text-base">{money(i)}</b>
         </span>
       </>
@@ -384,14 +990,31 @@ function Workspace() {
       </div>
     );
   }
+  async function toggleFavorite(i: number) {
+    const wasFavorite = favorites.includes(i);
+    setFavorites((current) =>
+      wasFavorite ? current.filter((n) => n !== i) : [...current, i],
+    );
+    try {
+      if (wasFavorite) await removeFavorite(products[i].id);
+      else await addFavorite(products[i].id);
+    } catch {
+      setFavorites((current) =>
+        wasFavorite
+          ? current.includes(i)
+            ? current
+            : [...current, i]
+          : current.filter((n) => n !== i),
+      );
+      setDataNotice(wasFavorite ? "取消收藏失败，请稍后重试。" : "收藏失败，请稍后重试。");
+    }
+  }
   function heart(i: number) {
     return (
       <button
         aria-label="收藏商品"
         aria-pressed={favorites.includes(i)}
-        onClick={() =>
-          fav(favorites.includes(i) ? favorites.filter((n) => n !== i) : [...favorites, i])
-        }
+        onClick={() => void toggleFavorite(i)}
       >
         <Heart size={17} fill={favorites.includes(i) ? "#fa6578" : "none"} />
       </button>
@@ -403,9 +1026,12 @@ function Workspace() {
       <button
         key={i}
         className={"item " + (i === chosen ? "chosen" : "")}
-        onClick={() => compare(i)}
+        onClick={() => {
+          if (modal === "商品对比") inspect(i);
+          else compare(i);
+        }}
       >
-        <img src={`/${i}.webp`} alt="" />
+        <img src={products[i].image} alt="" />
         <span className="grow text-left">
           {products[i].name}
           <b>{money(i)}</b>
@@ -414,8 +1040,37 @@ function Workspace() {
       </button>
     );
   }
+  function previewComparedProduct(item: UiProduct) {
+    const productIndex = products.findIndex((product) => product.id === item.id);
+    if (productIndex < 0) return;
+    select(productIndex);
+    setBack(null);
+    panel("商品详情");
+  }
+  function nextQuestionBubbles(items: string[]) {
+    if (!items.length) return null;
+    return (
+      <div className="next-question-list" aria-label="下一步可以这样问">
+        {items.slice(0, 3).map((question) => (
+          <button
+            type="button"
+            key={question}
+            className="next-question-bubble"
+            onClick={() => void send(question)}
+            disabled={sending}
+          >
+            <Sparkles size={15} />
+            <span>{question}</span>
+          </button>
+        ))}
+      </div>
+    );
+  }
   return (
-    <div className="workspace flex h-dvh" onClick={() => menu && toggle(false)}>
+    <div
+      className={"workspace flex h-dvh " + (modal === "商品对比" ? "comparing" : "")}
+      onClick={() => menu && toggle(false)}
+    >
       {left && (
         <>
           {!mobile && <div className="shade min-[1081px]:hidden" onClick={() => nav(false)} />}
@@ -542,7 +1197,7 @@ function Workspace() {
                   新建会话
                 </button>
               )}
-              <button onClick={() => setMessages({ ...messages, [active]: [] })}>
+              <button onClick={clearFollowups}>
                 <Trash2 />
                 清除追问记录
               </button>
@@ -553,8 +1208,13 @@ function Workspace() {
           <Share key={active} lines={shareLines()} close={() => shareMode(false)} />
         ) : (
           <>
-            <div ref={feed} className="overflow-y-auto flex-1">
+            <div ref={feed} className="overflow-y-auto flex-1 chat-feed">
               <div className="wrap feed">
+                {dataNotice && (
+                  <div className="service-notice" role="status">
+                    {dataNotice}
+                  </div>
+                )}
                 <div className="date">今天 14:32</div>
                 {chat.ask && (
                   <div className="me">
@@ -566,9 +1226,21 @@ function Workspace() {
                   <Avatar />
                   <div className="grow min-w-0">
                     <div className="agent">
-                      智选助手 <span>AI</span>
+                      恩静 <span>AI</span>
                     </div>
-                    <p>{chat.answer}</p>
+                    <div className="answer-stack">
+                      {chat.analysis && (
+                        <div className="answer-bubble analysis-bubble">
+                          <div className="analysis-label">
+                            <Sparkles size={14} />
+                            分析
+                          </div>
+                          <AnswerRenderer content={chat.analysis} />
+                        </div>
+                      )}
+                      <div className="answer-bubble result-bubble">
+                        <AnswerRenderer content={chat.answer} />
+                      </div>
                     {shopping && (
                       <>
                         <button className="tools" onClick={() => expand(!tools)}>
@@ -581,92 +1253,125 @@ function Workspace() {
                         </button>
                         {tools && (
                           <div className="extra">
-                            商品检索：找到 26 款预算范围内的游戏本
+                            商品目录：Mall Service 当前返回 {products.length} 款在售商品
                             <br />
-                            参数筛选：按 32GB 内存、独显和性能筛选，保留 3 款
+                            参数筛选：来自 MySQL mock 商品库，价格与规格随服务实时更新
                           </div>
                         )}
-                        <p>
-                          为你筛选出 <strong>3 款</strong>符合需求的笔记本，推荐如下：
+                        <p className="rail-intro">
+                          当前目录有 <strong>{products.length} 款</strong>笔记本，可以先从这些候选开始：
                         </p>
-                        <div className="cards">
-                          {products.map((p, i) => (
-                            <article
-                              key={i}
-                              className={
-                                right === "商品详情" && !back && selected === i ? "viewing" : ""
-                              }
-                            >
-                              <div className="flex items-center justify-between">
-                                <small>{p.label}</small>
-                                {heart(i)}
-                              </div>
-                              <button
-                                onClick={() => inspect(i)}
-                                className="product-link block w-full text-left"
-                              >
-                                <img src={`/${i}.webp`} alt={p.name} />
-                                <h3>{p.name}</h3>
-                                <div className="spec">
-                                  {p.cpu} · {p.gpu}
-                                  <br />
-                                  32GB · 1TB SSD
-                                </div>
-                                <div className="flex justify-between items-center">
-                                  <b>{money(i)}</b>
-                                  <ChevronRight size={16} />
-                                </div>
-                              </button>
-                            </article>
-                          ))}
-                        </div>
+                        <RecommendationRail
+                          items={products}
+                          catalog={products}
+                          ariaLabel="当前推荐商品"
+                          favoriteIndices={favorites}
+                          detailOpen={right === "商品详情" && !back}
+                          selectedIndex={selected}
+                          onInspect={inspect}
+                          onFavorite={(productIndex) => void toggleFavorite(productIndex)}
+                        />
+                        {nextQuestionBubbles(chat.nextQuestions || [])}
                         <p className="tip">
                           <Sparkles size={17} />
                           <span>
-                            更推荐{" "}
-                            <button
-                              className="inline font-semibold text-blue-600"
-                              onClick={() => inspect(0)}
-                            >
-                              联想拯救者 Y7000P
-                            </button>
-                            ，多核性能强、散热稳定，开发和游戏体验更均衡。
+                            告诉我预算、用途和偏好，恩静会查询同一份商品目录并继续追问筛选。
                           </span>
                         </p>
                       </>
                     )}
+                    </div>
                   </div>
                 </div>
-                {history.map(([q, a], i) => (
-                  <div key={i} className="mt-6">
+                {history.map((turn) => (
+                  <div key={turn.id} className="mt-6">
                     <div className="me">
-                      <p>{q}</p>
+                      <p>{turn.question}</p>
                       <User />
                     </div>
                     <div className="flex gap-3">
                       <Avatar />
-                      <p>{a}</p>
+                      <div className="grow min-w-0">
+                        <div className="agent">
+                          恩静 <span>AI</span>
+                        </div>
+                        <div className="answer-stack">
+                          {turn.status === "done" && turn.analysis && (
+                            <div className="answer-bubble analysis-bubble">
+                              <div className="analysis-label">
+                                <Sparkles size={14} />
+                                分析
+                              </div>
+                              <AnswerRenderer content={turn.analysis} />
+                            </div>
+                          )}
+                          {turn.status === "loading" ? (
+                            <div className="agent-thinking answer-bubble" role="status">
+                              <span />
+                              <span />
+                              <span />
+                              正在分析需求并查询业务服务
+                            </div>
+                          ) : (
+                            turn.status !== "error" && (
+                              <div className="answer-bubble result-bubble">
+                                <AnswerRenderer content={turn.answer} />
+                              </div>
+                            )
+                          )}
+                          {turn.status === "error" && (
+                            <div className="answer-bubble answer-error">
+                              <AnswerRenderer content={turn.answer} />
+                            </div>
+                          )}
+                          {turn.status === "done" && turn.tools.length > 0 && (
+                            <div className="tool-trace">
+                              <Check size={13} />
+                              已通过 {turn.tools.map(toolName).join("、")} 获取业务数据
+                            </div>
+                          )}
+                          {turn.status === "done" &&
+                            turn.products.length > 0 && (
+                              <RecommendationRail
+                                items={turn.products}
+                                catalog={products}
+                                ariaLabel="本轮推荐商品"
+                                favoriteIndices={favorites}
+                                detailOpen={right === "商品详情" && !back}
+                                selectedIndex={selected}
+                                onInspect={inspect}
+                                onFavorite={(productIndex) =>
+                                  void toggleFavorite(productIndex)
+                                }
+                              />
+                            )}
+                          {turn.status === "done" &&
+                            nextQuestionBubbles(turn.nextQuestions)}
+                        </div>
+                      </div>
                     </div>
                   </div>
                 ))}
               </div>
             </div>
             <div className="wrap bottom">
-              {shopping && (
-                <div className="chips">
-                  {questions.map((q, i) => (
+              {(compareProducts.length > 1 || bottomQuestions.length > 0) && (
+                <div className={"chips " + (isFreshConversation ? "cold-start" : "")}>
+                  {compareProducts.length > 1 && (
                     <button
-                      key={q}
+                      key="compare-products"
                       onClick={() => {
-                        if (i) send(q);
-                        else {
-                          compare(selected);
-                          open("商品对比");
-                        }
+                        open("商品对比");
                       }}
                     >
-                      {i === 0 && <Scale size={15} />}
-                      {q}
+                      <Scale size={15} />
+                      {compareButtonLabel(compareProducts.length)}
+                    </button>
+                  )}
+                  {bottomQuestions.map((question) => (
+                    <button key={question} onClick={() => void send(question)}>
+                      <Sparkles size={15} />
+                      {question}
                     </button>
                   ))}
                 </div>
@@ -674,19 +1379,21 @@ function Workspace() {
               <form
                 onSubmit={(e) => {
                   e.preventDefault();
-                  send(draft);
+                    void send(draft);
                 }}
+                  aria-busy={sending}
               >
                 <textarea
                   rows={1}
                   ref={input}
                   value={draft}
+                  disabled={sending}
                   placeholder="继续提问，或告诉我更多需求..."
                   onChange={(e) => write(e.target.value)}
                   onKeyDown={(e) => {
                     if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
                       e.preventDefault();
-                      send(draft);
+                      void send(draft);
                     }
                   }}
                 />
@@ -695,7 +1402,11 @@ function Workspace() {
                     <Heart size={17} />
                     我的收藏
                   </button>
-                  <button aria-label="发送" className="primary">
+                  <button
+                    aria-label="发送"
+                    className="primary"
+                    disabled={sending || !draft.trim()}
+                  >
                     <ArrowUp size={20} />
                   </button>
                 </div>
@@ -765,7 +1476,7 @@ function Workspace() {
                         />
                         订单 #{o.id}
                       </label>
-                      <span className="tag ml-auto">未付款</span>
+                      <span className="tag ml-auto">{orderStatusLabel(o.status)}</span>
                       {deleteButton(o.id, `${products[o.item].name}的订单`)}
                     </div>
                     {listProduct(o.item, "我的订单")}
@@ -779,9 +1490,13 @@ function Workspace() {
                       </button>
                       <button
                         className="rounded-full bg-blue-600 px-4 py-2 text-white hover:bg-blue-700 hover:text-white"
-                        onClick={() => checkout(o.item)}
+                        onClick={() =>
+                          o.status === "unpaid"
+                            ? checkout(o.item)
+                            : inspect(o.item, "我的订单")
+                        }
                       >
-                        去付款
+                        {o.status === "unpaid" ? "去付款" : "查看"}
                       </button>
                     </div>
                   </section>
@@ -805,12 +1520,22 @@ function Workspace() {
                     </div>
                   ))}
                   <div className="field">
-                    <span>支付状态</span>未付款
+                    <span>支付状态</span>
+                    {checkoutOrders.every((item) => item.status !== "unpaid")
+                      ? "已付款"
+                      : "未付款"}
                   </div>
-                  <div role="status" className="my-5 rounded-xl bg-orange-50 p-3 text-orange-800">
-                    暂无可用的支付方式，订单仍为草稿。
+                  <div role="status" className="my-5 rounded-xl bg-blue-50 p-3 text-blue-800">
+                    这是 mock 收银台。点击「模拟付款」会把订单状态写入 MySQL，不会发生真实扣款。
                   </div>
-                  <button className="primary" onClick={returnFromCheckout}>
+                  <button
+                    className="primary"
+                    disabled={paying || checkoutOrders.every((item) => item.status !== "unpaid")}
+                    onClick={() => void payCurrentOrders()}
+                  >
+                    {paying ? "正在处理模拟付款..." : "模拟付款"}
+                  </button>
+                  <button className="outline-action mx-auto mt-3" onClick={returnFromCheckout}>
                     {returnLabel}
                   </button>
                 </section>
@@ -822,7 +1547,7 @@ function Workspace() {
                       <CreditCard />
                       付款信息
                       <span className="ml-auto rounded-full bg-orange-50 px-3 py-1 text-xs text-orange-600">
-                        未付款
+                        {orderStatusLabel(result.status)}
                       </span>
                     </h2>
                     <div className="flex items-center gap-3">{productInfo(result.item)}</div>
@@ -835,8 +1560,15 @@ function Workspace() {
                     <div className="flex justify-between mt-2">
                       <span className="text-slate-500">实付金额</span>¥0.00
                     </div>
-                    <button className="primary mt-4" onClick={() => checkout(selected)}>
-                      去付款 {money(selected)}
+                    <button
+                      className="primary mt-4"
+                      onClick={() =>
+                        result.status === "unpaid"
+                          ? checkout(selected)
+                          : panel("我的订单")
+                      }
+                    >
+                      {result.status === "unpaid" ? `去付款 ${money(selected)}` : "返回订单列表"}
                     </button>
                   </section>
                   <section>
@@ -854,15 +1586,16 @@ function Workspace() {
                       订单信息
                     </h2>
                     <div className="field">
-                      <span>订单状态</span>草稿
+                      <span>订单状态</span>
+                      {orderStatusLabel(result.status)}
                     </div>
                     <div className="field">
                       <span>订单编号</span>
-                      {result.id}
+                      {result.orderNo}
                     </div>
                     <div className="field">
                       <span>创建时间</span>
-                      {new Date(result.id).toLocaleString("zh-CN", { hour12: false })}
+                      {new Date(result.createdAt).toLocaleString("zh-CN", { hour12: false })}
                     </div>
                   </section>
                 </>
@@ -902,7 +1635,7 @@ function Workspace() {
                     </div>
                     <img
                       className="mx-auto my-4 h-[clamp(145px,21vh,210px)] w-full object-contain"
-                      src={`/${selected}.webp`}
+                      src={product.image}
                       alt={product.name}
                     />
                     <h2 className="mb-1 text-lg">{product.name}</h2>
@@ -916,8 +1649,8 @@ function Workspace() {
                     {[
                       ["处理器", product.cpu],
                       ["显卡", product.gpu],
-                      ["内存", "32GB"],
-                      ["硬盘", "1TB SSD"],
+                      ["内存", `${product.memoryGb}GB`],
+                      ["硬盘", `${storageLabel(product)} SSD`],
                       ["屏幕", product.screen],
                     ].map(([label, value]) => (
                       <div className="field" key={label}>
@@ -999,11 +1732,14 @@ function Workspace() {
         </div>
       )}
       {modal && (
-        <div className="overlay" onClick={() => open("")}>
+        <div
+          className={"overlay " + (modal === "商品对比" ? "compare-overlay" : "")}
+          onClick={() => open("")}
+        >
           <div
             role="dialog"
             aria-modal="true"
-            className="dialog"
+            className={"dialog " + (modal === "商品对比" ? "compare-dialog" : "")}
             onClick={(e) => e.stopPropagation()}
           >
             <h2>
@@ -1038,42 +1774,59 @@ function Workspace() {
               </>
             )}
             {modal === "商品对比" &&
-              products.map((p, i) => (
-                <div key={i} className="mb-4">
-                  {row(i)}
+              compareProducts.map((p) => {
+                const productIndex = products.findIndex((product) => product.id === p.id);
+                const viewing =
+                  productIndex >= 0 &&
+                  right === "商品详情" &&
+                  !back &&
+                  selected === productIndex;
+                return (
+                <div
+                  key={p.id}
+                  className={"compare-product-card " + (viewing ? "chosen" : "")}
+                >
+                  <button
+                    className="item compare-item"
+                    onClick={() => previewComparedProduct(p)}
+                  >
+                    <img src={p.image} alt="" />
+                    <span className="grow text-left">
+                      {p.name}
+                      <b>{currency(p.price)}</b>
+                    </span>
+                    <i>{viewing && <Check size={12} strokeWidth={3} />}</i>
+                  </button>
                   <p>
                     {p.cpu} · {p.gpu} · {p.screen}
                     <br />
                     {p.reason}
                   </p>
                 </div>
-              ))}
-            {modal === "商品对比" && (
-              <button className="primary" onClick={() => inspect(comparison)}>
-                查看所选商品详情
-              </button>
-            )}
+                );
+              })}
             {modal === "确认订单" && (
               <>
                 {row(selected)}
                 <p>数量：1 件　商品合计：{money(selected)}</p>
+                {dataNotice && (
+                  <div role="alert" className="service-notice">
+                    {dataNotice}
+                  </div>
+                )}
                 <button
                   className="primary"
-                  onClick={() => {
-                    order([{ id: Date.now(), item: selected }, ...orders]);
-                    checkout(selected);
-                  }}
+                  disabled={creatingOrder}
+                  onClick={() => void placeOrder(true)}
                 >
-                  去付款 {money(selected)}
+                  {creatingOrder ? "正在创建订单..." : `创建订单并去付款 ${money(selected)}`}
                 </button>
                 <button
                   className="mx-auto mt-4 text-slate-500"
-                  onClick={() => {
-                    order([{ id: Date.now(), item: selected }, ...orders]);
-                    showList("我的订单");
-                  }}
+                  disabled={creatingOrder}
+                  onClick={() => void placeOrder(false)}
                 >
-                  加入购物车
+                  仅创建 mock 订单
                 </button>
               </>
             )}

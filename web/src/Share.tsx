@@ -28,7 +28,7 @@ function decode(): Line[] {
         (l) =>
           Array.isArray(l) &&
           l.length === 2 &&
-          ["我", "智选助手"].includes(l[0]) &&
+          ["我", "恩静", "智选助手"].includes(l[0]) &&
           typeof l[1] === "string",
       )
     )

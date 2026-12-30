@@ -26,7 +26,7 @@ docker info
 | `npm install` 卡住或 `ENOTCACHED` | [npm 安装卡住或缓存不完整](#npm-安装卡住或缓存不完整) |
 | `/status` 某项显示离线 | [状态页显示服务离线](#状态页显示服务离线) |
 | 根路径 Demo 空白或商品图片缺失 | [根路径 Demo 空白或商品图片缺失](#根路径-demo-空白或商品图片缺失) |
-| Agent 在线但聊天返回 503 | [未配置 OpenAI 密钥](#未配置-openai-密钥) |
+| Agent 在线但聊天返回 503 | [未完成模型配置](#未完成模型配置) |
 | Mall 健康检查返回 503 | [Mall Service 无法连接 MySQL](#mall-service-无法连接-mysql) |
 | 商品数量不是 3 | [数据库初始化或种子数据缺失](#数据库初始化或种子数据缺失) |
 | Codex 导出缺少回答或找不到会话 | [Codex 导出问题](#codex-导出问题) |
@@ -167,24 +167,20 @@ Bind for 0.0.0.0:3000 failed: port is already allocated
 
 **解决方案**
 
-修改 `.env`：
-
-```dotenv
-WEB_PORT=3100
-AGENT_SERVICE_PORT=8101
-MALL_SERVICE_PORT=8102
-MYSQL_PORT=3307
-```
-
-然后：
+运行图形配置器：
 
 ```text
-make stop
-make start
+python configure.py
+```
+
+在“Mall Service 与数据库”页修改 `deployment.host_ports` 下对应的宿主机端口。例如 Web 端口冲突时，把“Web 访问端口”从 3000 改成 3100。保存后：
+
+```text
+make restart
 make check
 ```
 
-自检脚本会读取 `.env` 中的 `WEB_PORT`。
+自检脚本会读取 `config/config.yaml` 中的 `deployment.host_ports.web`，不需要设置 `WEB_PORT` 环境变量。
 
 ### 容器构建或健康检查失败
 
@@ -209,7 +205,7 @@ make logs
 修复后单独重建对应服务：
 
 ```text
-docker compose --env-file .env up -d --build --wait mall-service
+docker compose up -d --build --wait mall-service
 ```
 
 ### 容器内执行 `compileall` 出现 Permission denied
@@ -341,7 +337,7 @@ Windows 的 `bash.exe` 指向 WSL；当前终端无权访问 WSL 发行版。项
 
 - Windows：通过 Chocolatey 或 MSYS2 安装 GNU Make，并确保 `make --version` 可用。
 - macOS：安装 Xcode Command Line Tools；若只有 `gmake`，把 README 中的 `make` 替换为 `gmake`。
-- Docker 命令本身可运行但 make 不可用时，可临时执行 `docker compose --env-file .env up -d --build --wait`，但标准流程仍建议修复 make。
+- Docker 命令本身可运行但 make 不可用时，可临时执行 `docker compose up -d --build --wait`，但标准流程仍建议修复 make。
 
 ## Web 与前端
 
@@ -429,7 +425,7 @@ vite ... building client environment for production...
 2. 重新构建 Web：
 
    ```text
-   docker compose --env-file .env up -d --build --wait web
+   docker compose up -d --build --wait web
    ```
 
 3. 执行完整自检，确认 `demo-page` 和 `status-page` 同时通过：
@@ -449,14 +445,14 @@ vite ... building client environment for production...
 **解决方案**
 
 ```text
-docker compose --env-file .env up -d --build --wait web
+docker compose up -d --build --wait web
 ```
 
 然后强制刷新浏览器。若仍异常，检查 `docker compose logs web` 和 `/status` 返回的 HTML。
 
-## Agent Service 与 OpenAI
+## Agent Service 与模型接口
 
-### 未配置 OpenAI 密钥
+### 未完成模型配置
 
 **现象**
 
@@ -465,7 +461,7 @@ docker compose --env-file .env up -d --build --wait web
 
   ```text
   HTTP 503
-  OPENAI_API_KEY 未配置；服务已启动，但暂时不能调用模型。
+  模型配置不完整；服务已启动，但暂时不能调用模型。
   ```
 
 **原因**
@@ -474,21 +470,20 @@ docker compose --env-file .env up -d --build --wait web
 
 **解决方案**
 
-在 `.env` 中配置：
+运行根目录图形化配置程序：
 
-```dotenv
-OPENAI_API_KEY=你的真实密钥
-OPENAI_MODEL=gpt-4.1-mini
+```text
+python configure.py
 ```
 
-然后：
+在“快速设置”中填写 Base URL 和“模型 API 密钥”，点击“测试连接并获取模型列表”，再从“模型名称”下拉框选择可用模型并保存。保存位置是 `config/config.yaml`。然后：
 
 ```text
 make restart
 make check
 ```
 
-不要把真实密钥写入 README、AGENTS.md、源码、日志或导出的 Codex 对话。
+`config/config.yaml` 已加入 `.gitignore`，可以保存本机密钥；不要提交、复制或发送这个实际文件，也不要把密钥写入 README、源码、日志或导出的 Codex 对话。
 
 ### 模型调用返回 502
 
@@ -500,16 +495,16 @@ Agent 健康检查为在线，但 `POST /api/agent/v1/chat` 返回 502。
 
 检查：
 
-- `OPENAI_API_KEY` 是否有效。
-- `OPENAI_MODEL` 是否是当前账号可用的模型。
-- 容器是否能访问 OpenAI API。
+- `config/config.yaml` 中的 `model.api_key` 是否有效。
+- 同一文件中的 `model.base_url` 与 `model.name` 是否正确。
+- 容器是否能访问所填写的模型 API 地址。
 - 账号额度或速率限制。
 
 ```text
 make logs
 ```
 
-日志中会记录 Agents SDK 调用失败；API 响应不会返回密钥。
+日志中会记录 Agents SDK 调用失败；API 响应不会返回密钥。若错误提示商品或订单工具不可用，再检查 `MALL_SERVICE_URL` 和 Mall 容器健康状态。
 
 ### agent-service 启动时报 OpenAI Agents SDK 导入错误
 
@@ -519,8 +514,8 @@ make logs
 2. 重建 Agent 镜像：
 
    ```text
-   docker compose --env-file .env build --no-cache agent-service
-   docker compose --env-file .env up -d --wait agent-service
+   docker compose build --no-cache agent-service
+   docker compose up -d --wait agent-service
    ```
 
 3. 验证导入：
@@ -551,7 +546,7 @@ GET /api/mall/health -> HTTP 503
    ```
 
 2. 确认 `mysql` 为 `healthy`。
-3. 确认 `.env` 中 `MYSQL_DATABASE`、`MYSQL_USER`、`MYSQL_PASSWORD` 未被单独改坏。
+3. 确认 `config/config.yaml` 中 `mysql.host`、`mysql.port`、`mysql.database`、`mysql.user` 和 `mysql.password` 正确。通过 `make restart` 启动时，包装脚本会自动为已有数据卷同步账号密码；如果绕过 Make 直接运行 `docker compose up`，账号不会自动同步。
 4. 修改过数据库密码但继续使用旧 `mysql_data` 卷时，MySQL 不会自动更新旧用户密码。开发环境可备份后 `make reset`；非开发环境应使用 `ALTER USER` 迁移，不能删除数据卷。
 
 **验证方式**
@@ -715,8 +710,8 @@ make check-win   # Windows；macOS 使用 make check-mac
 收集日志时：
 
 ```text
-docker compose --env-file .env logs --tail=200
+docker compose logs --tail=200
 ```
 
-提交问题记录时不要包含 `.env`、`OPENAI_API_KEY`、Docker `config.json` 或其他凭证。
+提交问题记录时不要包含 `config/config.yaml`、数据库生产密码、Docker `config.json` 或其他凭证。
 

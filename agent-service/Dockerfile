@@ -12,8 +12,12 @@ COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
 COPY app ./app
+COPY prompts ./prompts
 
+RUN mkdir -p /data && chown app:app /data
 USER app
+
+ENV AGENT_HISTORY_DB_PATH=/data/conversations.sqlite3
 
 EXPOSE 8001
 

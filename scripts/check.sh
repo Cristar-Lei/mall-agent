@@ -4,21 +4,24 @@ set -euo pipefail
 PROJECT_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$PROJECT_ROOT"
 
-env_value() {
-  local key="$1"
-  local fallback="$2"
-  if [[ -f .env ]]; then
-    local value
-    value="$(awk -F= -v k="$key" '$1 == k { sub(/^[^=]*=/, ""); gsub(/\r/, ""); print; exit }' .env)"
-    if [[ -n "$value" ]]; then
-      printf '%s' "$value"
-      return
-    fi
-  fi
-  printf '%s' "$fallback"
-}
-
-WEB_PORT="$(env_value WEB_PORT 3000)"
+WEB_PORT="$(
+  awk '
+    /^deployment:/ { in_deployment=1; next }
+    in_deployment && /^[^ ]/ { in_deployment=0 }
+    in_deployment && /^  host_ports:/ { in_ports=1; next }
+    in_ports && /^    web:/ {
+      value=$2
+      gsub(/[^0-9]/, "", value)
+      print value
+      exit
+    }
+    in_ports && /^  [^ ]/ { in_ports=0 }
+  ' config/config.yaml
+)"
+if [[ -z "${WEB_PORT}" ]]; then
+  echo "config/config.yaml 中缺少 deployment.host_ports.web" >&2
+  exit 1
+fi
 DEADLINE=$((SECONDS + 90))
 
 wait_for() {
@@ -54,8 +57,8 @@ curl -fsS --max-time 5 "$STATUS_URL" | grep -q 'id="root"'
 printf '  [OK] %-14s %s\n' status-page "$STATUS_URL"
 
 PRODUCT_COUNT="$(curl -fsS --max-time 5 "http://127.0.0.1:${WEB_PORT}/api/mall/v1/products" | grep -o '"sku":' | wc -l | tr -d ' ')"
-if [[ "$PRODUCT_COUNT" != "3" ]]; then
-  echo "Expected 3 seeded products from MySQL, got ${PRODUCT_COUNT}." >&2
+if [[ "$PRODUCT_COUNT" != "9" ]]; then
+  echo "Expected 9 seeded products from MySQL, got ${PRODUCT_COUNT}." >&2
   exit 1
 fi
 printf '  [OK] %-14s MySQL seed returned %s products\n' mysql-seed "$PRODUCT_COUNT"
