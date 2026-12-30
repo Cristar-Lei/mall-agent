@@ -1,0 +1,13 @@
+.git
+.gitignore
+.env
+.venv
+**/.venv
+**/__pycache__
+**/.pytest_cache
+web/node_modules
+web/dist
+codex_sessions
+.skills
+doc
+
