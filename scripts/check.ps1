@@ -6,21 +6,15 @@ $ErrorActionPreference = "Stop"
 $projectRoot = Split-Path -Parent $PSScriptRoot
 Set-Location $projectRoot
 
-function Get-DotEnvValue {
-    param([string]$Name, [string]$DefaultValue)
-    $file = Join-Path $projectRoot ".env"
-    if (-not (Test-Path -LiteralPath $file)) {
-        return $DefaultValue
-    }
-    foreach ($line in Get-Content -LiteralPath $file) {
-        if ($line -match "^\s*$([regex]::Escape($Name))\s*=\s*(.*?)\s*$") {
-            return $Matches[1].Trim('"').Trim("'")
-        }
-    }
-    return $DefaultValue
+$configText = Get-Content -LiteralPath (Join-Path $projectRoot "config/config.yaml") -Raw
+$portMatch = [regex]::Match(
+    $configText,
+    "(?m)^deployment:\r?\n(?:  .*\r?\n)*?  host_ports:\r?\n(?:    .*\r?\n)*?    web:\s*(\d+)"
+)
+if (-not $portMatch.Success) {
+    throw "config/config.yaml 中缺少 deployment.host_ports.web"
 }
-
-$webPort = Get-DotEnvValue "WEB_PORT" "3000"
+$webPort = [int]$portMatch.Groups[1].Value
 
 $checks = @(
     @{
@@ -92,8 +86,8 @@ $productsUrl = "http://127.0.0.1:$webPort/api/mall/v1/products"
 $productsResponse = Invoke-WebRequest -Uri $productsUrl -UseBasicParsing -TimeoutSec 5
 $products = $productsResponse.Content | ConvertFrom-Json
 $productCount = @($products).Count
-if ($productCount -ne 3) {
-    throw "Expected 3 seeded products from MySQL, got $productCount."
+if ($productCount -ne 9) {
+    throw "Expected 9 seeded products from MySQL, got $productCount."
 }
 Write-Host ("  [OK] {0,-14} MySQL seed returned {1} products" -f "mysql-seed", $productCount)
 

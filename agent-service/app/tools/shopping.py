@@ -51,7 +51,7 @@ def build_tools(mall: MallClient) -> list[Any]:
         max_budget: int | None = None,
         min_memory_gb: int | None = None,
         sort_by: str = "recommended",
-        limit: int = 8,
+        limit: int | None = None,
     ) -> str:
         """Search products through Mall Service.
 
@@ -60,7 +60,8 @@ def build_tools(mall: MallClient) -> list[Any]:
             max_budget: Optional maximum price in CNY.
             min_memory_gb: Optional minimum memory in GB.
             sort_by: One of recommended, price_asc, or price_desc.
-            limit: Maximum number of products to return.
+            limit: Optional exact maximum requested by the user. When omitted, the Mall client
+                returns a random subset of 4 to 6 matching products.
         """
         ctx.context.tool_calls.append("search_products")
         try:
@@ -71,7 +72,7 @@ def build_tools(mall: MallClient) -> list[Any]:
                 sort_by=sort_by
                 if sort_by in {"recommended", "price_asc", "price_desc"}
                 else "recommended",
-                limit=max(1, min(limit, 20)),
+                limit=limit,
             )
         except MallServiceError as exc:
             return _tool_error(exc)

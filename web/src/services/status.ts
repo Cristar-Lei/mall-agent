@@ -45,7 +45,7 @@ function detailFromHealth(id: ServiceId, payload: HealthPayload): string {
         : payload.openai_configured;
     return configured
       ? `运行时就绪 · ${provider} / ${model} · 模型密钥已配置`
-      : `运行时就绪 · ${provider} / ${model} · 未配置 DEEPSEEK_API_KEY`;
+      : `运行时就绪 · ${provider} / ${model} · 未配置模型 API 密钥`;
   }
   if (id === "mall") {
     const detail = typeof payload.detail === "string" ? payload.detail : "";

@@ -47,3 +47,12 @@ class AgentLoop:
             answer=str(result.final_output or "").strip(),
             context=context,
         )
+
+    async def run_welcome(self, *, agent: Agent[None], prompt: str) -> str:
+        result = await Runner.run(
+            agent,
+            prompt,
+            run_config=RunConfig(tracing_disabled=True),
+            max_turns=1,
+        )
+        return str(result.final_output or "").strip()

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import logging
+import random
 from typing import Any
 
 import httpx
@@ -39,7 +40,7 @@ class MallClient:
         max_budget: int | None = None,
         min_memory_gb: int | None = None,
         sort_by: str = "recommended",
-        limit: int = 8,
+        limit: int | None = None,
     ) -> list[dict[str, Any]]:
         params: dict[str, Any] = {"sort_by": sort_by}
         if max_budget is not None:
@@ -60,7 +61,13 @@ class MallClient:
                 if any(token in self._searchable_text(product) for token in tokens)
             ] or products
 
-        return products[: max(1, min(limit, 20))]
+        if limit is None:
+            if len(products) <= 3:
+                return products
+            minimum = min(4, len(products))
+            maximum = min(6, len(products))
+            return products[: random.randint(minimum, maximum)]
+        return products[: max(1, limit)]
 
     async def get_product(self, product_id: int) -> dict[str, Any]:
         product = await self._get(f"/v1/products/{product_id}")

@@ -11,6 +11,8 @@
 - `web/`：React + TypeScript + Vite；`index.html`/`App.tsx` 是根路径 Figma Make Demo，`status.html`/`status-main.tsx` 是独立 `/status` 页面；容器中由 Nginx 托管并反向代理内部 API。
 - `agent-service/`：Python + FastAPI + OpenAI Agents SDK + Uvicorn；负责导购 Agent。
 - `mall-service/`：Python + FastAPI + SQLAlchemy + Uvicorn；负责 mock 商品/订单，只有此服务访问 MySQL。
+- `config/`：根目录统一配置目录；`config.example.yaml` 为无密钥模板，`config.yaml` 为本机实际运行配置且已被忽略。
+- `configure.py`：根目录图形化配置程序；字段必须提供面向新手的中文说明，实际密钥只能写入被忽略的 `config/config.yaml`。
 - `doc/`：架构、数据库和长期设计说明。结构性变更必须同步更新。
 - `.skills/`：仓库内项目技能。`codex-export` 固定 brief-only，禁止增加输出工具调用/中间过程的模式。
 - `codex_sessions/`：导出的真实用户与 Codex 最终回答，不存放会话原始 JSONL。
@@ -21,12 +23,12 @@
 1. Web 不得直接连接 MySQL；Agent Service 不得绕过 Mall Service 直接连接 MySQL。
 2. 浏览器请求统一走同源 `/api/agent/*`、`/api/mall/*`；Nginx 与 Vite 代理规则必须保持等价。
 3. `/` Demo 与 `/status` 必须继续保持独立 HTML 入口和独立 CSS，避免 Figma Make 的 Tailwind/全局样式影响状态页。
-4. 不在代码、日志、文档或导出对话中写入真实密钥。部署密钥只进入环境变量或本地 `.env`，`.env` 已被忽略。
+4. 不在代码、日志、文档或导出对话中写入真实密钥。本地实际密钥只进入被忽略的 `config/config.yaml`，不得进入示例模板、Git 或导出文件。
 5. 健康接口成功响应的公共字段保持 `status: "ok"` 和 `service`；`/status` 和 `scripts/check.*` 依赖这些契约。
-6. Agent Service 在未配置 `OPENAI_API_KEY` 时必须仍能启动并通过基础设施健康检查；只有实际模型调用返回 503。
+6. Agent Service 在 `config/config.yaml` 未配置 `model.api_key` 时必须仍能启动并通过基础设施健康检查；只有实际模型调用返回 503。
 7. Mall Service `/health` 必须真实探测 MySQL，不能改成只返回静态 `ok`。
 8. 删除容器使用 `make stop`；`make reset` 会删除本地 MySQL 卷，除非用户明确要求，否则不要执行。
-9. 修改 Compose 服务、端口、健康检查或环境变量时，同时更新 `.env.example`、README 和相关 doc。
+9. 修改 Compose 服务、端口、健康检查或配置字段时，同时更新 `config/config.example.yaml`、`configure.py` 字段说明、README 和相关 doc。
 
 ## 数据库规则
 

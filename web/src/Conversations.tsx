@@ -23,7 +23,9 @@ export type Chat = {
   name: string;
   title: string;
   ask: string;
+  analysis?: string;
   answer: string;
+  nextQuestions?: string[];
   type: number;
   archived?: boolean;
   pinned?: boolean;
@@ -264,7 +266,10 @@ export default function useConversations({
     );
   }
   const list = (
-    <div className="overflow-y-auto min-h-0" onScroll={() => setMenu(null)}>
+    <div
+      className="overflow-y-auto min-h-0 conversation-list"
+      onScroll={() => setMenu(null)}
+    >
       {batchIds && (
         <label className="batch-row batch-heading">{checkbox(ungrouped, "选择最近会话")}最近</label>
       )}

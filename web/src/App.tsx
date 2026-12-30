@@ -1,8 +1,14 @@
 import Share, { SharedView, type Line } from "./Share";
 import useConversations, { type Chat, type ChatPage } from "./Conversations";
-import { useState, useRef, useEffect } from "react";
+import AnswerRenderer from "./components/AnswerRenderer";
+import {
+  useState,
+  useRef,
+  useEffect,
+} from "react";
 import {
   AgentRequestError,
+  generateWelcome,
   sendAgentMessage,
   type AgentHistoryMessage,
 } from "./services/agent";
@@ -32,7 +38,6 @@ import {
   PanelLeft,
   PanelRight,
   Ellipsis,
-  Bot,
   ChevronDown,
   ChevronRight,
   ArrowLeft,
@@ -70,8 +75,10 @@ type UiProduct = {
 type Turn = {
   id: string;
   question: string;
+  analysis: string;
   answer: string;
   products: UiProduct[];
+  nextQuestions: string[];
   tools: string[];
   status: "loading" | "done" | "error";
 };
@@ -132,33 +139,11 @@ const demoProducts: UiProduct[] = [
     image: "/2.webp",
   },
 ];
-const threads = [
-  {
-    name: "开发 + 游戏笔记本",
-    title: "挑一台适合开发和游戏的笔记本",
-    ask: "想买一台笔记本，平时写代码、跑 Docker，偶尔玩 3A 游戏，预算 8000 元左右，有什么推荐？",
-    answer:
-      "明白了！开发和游戏都要兼顾，我会重点关注 CPU 多核性能、内存容量和独显性能，帮你筛选合适的机型。",
-    type: 0,
-  },
-  {
-    name: "性价比笔记本",
-    title: "挑一台性价比更高的笔记本",
-    ask: "预算 7500 元左右，想找一台性价比高、性能均衡的笔记本。",
-    answer: "这个预算可以优先比较华硕 天选 5 Pro，也可以告诉我主要用途来继续筛选。",
-    type: 1,
-  },
-  {
-    name: "订单状态咨询",
-    title: "查询我的订单状态",
-    ask: "可以帮我看看最近的订单状态吗？",
-    answer:
-      "可以。继续发消息后，我会读取当前演示用户的 mock 订单；你也可以同时打开「我的订单」查看本地列表。",
-    type: 2,
-  },
-];
 const currency = (amount: number) => "¥" + amount.toLocaleString("en-US");
-const questions = ["对比这三款", "哪款更适合开发？", "有更便宜的吗？"];
+
+function compareButtonLabel(count: number) {
+  return count > 1 ? "对比下" : "";
+}
 
 function toUiProduct(product: ApiProduct): UiProduct {
   const image =
@@ -231,6 +216,111 @@ function orderStatusLabel(status: string) {
   );
 }
 
+function RecommendationRail({
+  items,
+  catalog,
+  ariaLabel,
+  favoriteIndices,
+  detailOpen,
+  selectedIndex,
+  onInspect,
+  onFavorite,
+}: {
+  items: UiProduct[];
+  catalog: UiProduct[];
+  ariaLabel: string;
+  favoriteIndices: number[];
+  detailOpen: boolean;
+  selectedIndex: number;
+  onInspect: (productIndex: number) => void;
+  onFavorite: (productIndex: number) => void;
+}) {
+  const rail = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const container = rail.current;
+    if (!container) return;
+    const foundScroller = container.querySelector<HTMLDivElement>(".cards");
+    if (!foundScroller) return;
+    const scroller: HTMLDivElement = foundScroller;
+    function moveHorizontally(event: WheelEvent) {
+      if (scroller.scrollWidth <= scroller.clientWidth) return;
+      if (!event.deltaY && !event.deltaX) return;
+      const unit =
+        event.deltaMode === 1
+          ? 24
+          : event.deltaMode === 2
+            ? scroller.clientWidth
+            : 1;
+      const delta =
+        Math.abs(event.deltaX) > Math.abs(event.deltaY)
+          ? event.deltaX
+          : event.deltaY;
+      scroller.scrollLeft += delta * unit;
+      event.preventDefault();
+    }
+    container.addEventListener("wheel", moveHorizontally, { passive: false });
+    return () => container.removeEventListener("wheel", moveHorizontally);
+  }, []);
+
+  return (
+    <div
+      ref={rail}
+      className="product-rail"
+      tabIndex={0}
+      aria-label={`${ariaLabel}，鼠标在卡片区域内滚动即可左右浏览`}
+    >
+      <div className="cards">
+        {items.map((item) => {
+          const productIndex = catalog.findIndex((product) => product.id === item.id);
+          const favorite = favoriteIndices.includes(productIndex);
+          return (
+            <article
+              key={item.id}
+              className={
+                detailOpen && productIndex >= 0 && selectedIndex === productIndex
+                  ? "viewing"
+                  : ""
+              }
+            >
+              <div className="flex items-center justify-between">
+                <small>{item.label}</small>
+                {productIndex >= 0 && (
+                  <button
+                    aria-label="收藏商品"
+                    aria-pressed={favorite}
+                    onClick={() => onFavorite(productIndex)}
+                  >
+                    <Heart size={17} fill={favorite ? "#fa6578" : "none"} />
+                  </button>
+                )}
+              </div>
+              <button
+                onClick={() => {
+                  if (productIndex >= 0) onInspect(productIndex);
+                }}
+                className="product-link block w-full text-left"
+                disabled={productIndex < 0}
+              >
+                <img src={item.image} alt={item.name} />
+                <h3>{item.name}</h3>
+                <div className="spec">
+                  {item.cpu} · {item.gpu}
+                  <br />
+                  {item.memoryGb}GB · {storageLabel(item)} SSD
+                </div>
+                <div className="flex justify-between items-center">
+                  <b>{currency(item.price)}</b>
+                  <ChevronRight size={16} />
+                </div>
+              </button>
+            </article>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
 function newConversationId() {
   return (
     globalThis.crypto?.randomUUID?.() ||
@@ -239,9 +329,7 @@ function newConversationId() {
 }
 function Avatar() {
   return (
-    <div className="bot">
-      <Bot size={22} />
-    </div>
+    <img className="bot assistant-avatar" src="/assistant-avatar.webp" alt="恩静" />
   );
 }
 function User() {
@@ -262,13 +350,55 @@ function User() {
 }
 type ListPage = "我的收藏" | "我的订单";
 
-const blank: Chat = {
-  name: "新会话",
-  title: "新会话",
-  ask: "",
-  answer: "你好，我是智选助手。你想选购什么商品？可以告诉我用途和预算。",
-  type: 3,
-};
+const WELCOME_PENDING = "稍等会，恩静马上为您服务";
+const coldStartQuestions = [
+  "帮我挑一台适合写代码的笔记本",
+  "预算 8000 元，偶尔玩 3A 游戏，怎么选？",
+];
+
+function createBlankChat(): Chat {
+  return {
+    name: "新会话",
+    title: "新会话",
+    ask: "",
+    answer: WELCOME_PENDING,
+    type: 3,
+  };
+}
+
+const CHAT_STORAGE_KEY = "my-mall-conversations-v2";
+const LEGACY_CHAT_STORAGE_KEY = "my-mall-conversations-v1";
+const legacySampleAsks = new Set([
+  "想买一台笔记本，平时写代码、跑 Docker，偶尔玩 3A 游戏，预算 8000 元左右，有什么推荐？",
+  "预算 7500 元左右，想找一台性价比高、性能均衡的笔记本。",
+  "可以帮我看看最近的订单状态吗？",
+]);
+
+function loadStoredChats(): Chat[] {
+  try {
+    const raw =
+      localStorage.getItem(CHAT_STORAGE_KEY) ||
+      localStorage.getItem(LEGACY_CHAT_STORAGE_KEY);
+    if (!raw) return [createBlankChat()];
+    const parsed: unknown = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [createBlankChat()];
+    const valid = parsed.filter(
+      (item): item is Chat =>
+        Boolean(item) &&
+        typeof item === "object" &&
+        typeof (item as Chat).name === "string" &&
+        typeof (item as Chat).title === "string" &&
+        typeof (item as Chat).answer === "string" &&
+        typeof (item as Chat).type === "number" &&
+        !(item as Chat).removed &&
+        !legacySampleAsks.has((item as Chat).ask),
+    );
+    return valid.length ? valid : [createBlankChat()];
+  } catch {
+    return [createBlankChat()];
+  }
+}
+
 export default function App() {
   const [hash, setHash] = useState(location.hash);
   useEffect(() => {
@@ -280,7 +410,7 @@ export default function App() {
 }
 function Workspace() {
   const [sharing, shareMode] = useState(false);
-  const [chats, setChats] = useState<Chat[]>(threads),
+  const [chats, setChats] = useState<Chat[]>(loadStoredChats),
     [active, change] = useState(0),
     [messages, setMessages] = useState<Record<number, Turn[]>>({}),
     [conversationIds, setConversationIds] = useState<Record<number, string>>({});
@@ -313,13 +443,22 @@ function Workspace() {
   const currentList =
     right === "收银台" ? "我的订单" : right === "商品详情" || right === "订单详情" ? back : right;
   const feed = useRef<HTMLDivElement>(null),
-    input = useRef<HTMLTextAreaElement>(null);
+    input = useRef<HTMLTextAreaElement>(null),
+    welcomeStarted = useRef(new Set<number>());
   const chat = chats[active],
     shopping = chat.type === 0,
     history: Turn[] = messages[active] || [],
     product = products[selected] || products[0],
     result = orders.find((o) => o.item === selected);
   const sending = history.some((turn) => turn.status === "loading");
+  const latestDone = [...history].reverse().find((turn) => turn.status === "done");
+  const isFreshConversation = !chat.ask && history.length === 0;
+  const compareProducts = latestDone
+    ? latestDone.products
+    : shopping
+      ? products
+      : [];
+  const bottomQuestions = isFreshConversation ? coldStartQuestions : [];
   function money(i: number) {
     return currency(products[i]?.price || 0);
   }
@@ -397,6 +536,33 @@ function Workspace() {
     void loadBusinessData();
     return () => controller.abort();
   }, []);
+  useEffect(() => {
+    try {
+      localStorage.setItem(
+        CHAT_STORAGE_KEY,
+        JSON.stringify(chats.filter((item) => !item.removed)),
+      );
+    } catch {
+      // Local storage may be unavailable in private or restricted contexts.
+    }
+  }, [chats]);
+  useEffect(() => {
+    chats.forEach((item, index) => {
+      if (
+        item.answer === WELCOME_PENDING &&
+        !conversationIds[index] &&
+        !welcomeStarted.current.has(index)
+      ) {
+        welcomeStarted.current.add(index);
+        const conversationId = newConversationId();
+        setConversationIds((current) => ({
+          ...current,
+          [index]: conversationId,
+        }));
+        void loadWelcome(index, conversationId);
+      }
+    });
+  }, []);
   const checkoutOrders = fromSelection ? checkedOrders : result ? [result] : [];
   const returnLabel = fromSelection ? "返回我的订单" : "返回订单详情";
   function returnFromCheckout() {
@@ -427,9 +593,43 @@ function Workspace() {
     open("");
     if (innerWidth <= 1080) nav(false);
   }
+  async function loadWelcome(chatIndex: number, conversationId: string) {
+    try {
+      const response = await generateWelcome(
+        conversationId,
+        newConversationId(),
+      );
+      setChats((current) =>
+        current.map((item, index) =>
+          index === chatIndex && item.answer === WELCOME_PENDING
+            ? { ...item, answer: response.greeting }
+            : item,
+        ),
+      );
+    } catch (error) {
+      const fallback =
+        error instanceof AgentRequestError && error.status === 503
+          ? "你好，我是恩静。当前模型还没有完成配置，不过你可以先直接告诉我需求。"
+          : "你好，我是恩静。开场白暂时没有生成成功，但你可以直接开始聊。";
+      setChats((current) =>
+        current.map((item, index) =>
+          index === chatIndex && item.answer === WELCOME_PENDING
+            ? { ...item, answer: fallback }
+            : item,
+        ),
+      );
+    }
+  }
   function newChat() {
-    setChats([...chats, blank]);
-    switchChat(chats.length);
+    const chatIndex = chats.length;
+    const conversationId = newConversationId();
+    setConversationIds((current) => ({
+      ...current,
+      [chatIndex]: conversationId,
+    }));
+    setChats([...chats, createBlankChat()]);
+    switchChat(chatIndex);
+    void loadWelcome(chatIndex, conversationId);
     input.current?.focus();
   }
   function clearFollowups() {
@@ -447,8 +647,15 @@ function Workspace() {
       switchChat(i);
       return;
     }
-    setChats([...chats, threads[0]]);
-    switchChat(chats.length);
+    const chatIndex = chats.length;
+    const conversationId = newConversationId();
+    setConversationIds((current) => ({
+      ...current,
+      [chatIndex]: conversationId,
+    }));
+    setChats([...chats, createBlankChat()]);
+    switchChat(chatIndex);
+    void loadWelcome(chatIndex, conversationId);
     if (innerWidth > 800) panel("商品详情");
   }
   const sessions = useConversations({
@@ -466,35 +673,64 @@ function Workspace() {
       setChats(chats.map((c, i) => (ids.includes(i) ? { ...c, ...fields } : c)));
     },
     remove(ids) {
-      // Keep stable indices for the remaining conversations and their message histories.
-      const next = chats.map((c, i) => (ids.includes(i) ? { ...blank, removed: true } : c));
-      const remaining = { ...messages };
-      ids.forEach((i) => delete remaining[i]);
-      setMessages(remaining);
-      setConversationIds((current) => {
-        const next = { ...current };
-        ids.forEach((i) => delete next[i]);
-        return next;
-      });
-      if (ids.includes(active)) {
-        let replacement = next.findIndex((c) => !c.removed && !c.archived);
-        if (replacement < 0) {
-          replacement = next.length;
-          next.push(blank);
+      const removedIds = new Set(ids);
+      const remainingEntries = chats
+        .map((item, oldIndex) => ({ item, oldIndex }))
+        .filter(({ item, oldIndex }) => !removedIds.has(oldIndex) && !item.removed);
+      const remainingChats = remainingEntries.map(({ item }) => item);
+      const remainingMessages: Record<number, Turn[]> = {};
+      const remainingConversationIds: Record<number, string> = {};
+      remainingEntries.forEach(({ oldIndex }, newIndex) => {
+        if (messages[oldIndex]) remainingMessages[newIndex] = messages[oldIndex];
+        if (conversationIds[oldIndex]) {
+          remainingConversationIds[newIndex] = conversationIds[oldIndex];
         }
-        switchChat(replacement, true);
+      });
+      let replacementWelcome: { index: number; conversationId: string } | null = null;
+      let nextActive = remainingEntries.findIndex(({ oldIndex }) => oldIndex === active);
+      if (ids.includes(active)) {
+        nextActive = remainingChats.findIndex((item) => !item.archived);
+        if (nextActive < 0) {
+          nextActive = remainingChats.length;
+          remainingChats.push(createBlankChat());
+          replacementWelcome = {
+            index: nextActive,
+            conversationId: newConversationId(),
+          };
+          remainingConversationIds[nextActive] = replacementWelcome.conversationId;
+        }
+        shareMode(false);
+        setBack(null);
+        write("");
+        toggle(false);
+        open("");
+        panel(
+          remainingChats[nextActive]?.type === 0 && innerWidth > 800
+            ? "商品详情"
+            : null,
+        );
+        if (innerWidth <= 1080) nav(false);
       }
-      setChats(next);
+      change(Math.max(0, nextActive));
+      setMessages(remainingMessages);
+      setConversationIds(remainingConversationIds);
+      setChats(remainingChats);
+      if (replacementWelcome) {
+        void loadWelcome(
+          replacementWelcome.index,
+          replacementWelcome.conversationId,
+        );
+      }
     },
   });
   function shareLines() {
     const lines: Line[] = [];
     if (chat.ask) lines.push(["我", chat.ask]);
-    lines.push(["智选助手", chat.answer]);
+    lines.push(["恩静", chat.answer]);
     if (shopping) {
       lines.push([
-        "智选助手",
-        "为你筛选出 3 款符合需求的笔记本，推荐如下：\n" +
+        "恩静",
+        `为你筛选出 ${products.length} 款符合需求的笔记本，推荐如下：\n` +
           products
             .map(
               (p, i) =>
@@ -503,13 +739,13 @@ function Workspace() {
             .join("\n"),
       ]);
       lines.push([
-        "智选助手",
+        "恩静",
         "以上为 Mall Service 当前返回的候选商品，可在会话中继续追问比较。",
       ]);
     }
     history
       .filter((turn) => turn.status === "done")
-      .forEach((turn) => lines.push(["我", turn.question], ["智选助手", turn.answer]));
+      .forEach((turn) => lines.push(["我", turn.question], ["恩静", turn.answer]));
     return lines;
   }
 
@@ -518,7 +754,10 @@ function Workspace() {
     if (chat.ask && chat.answer) {
       items.push(
         { role: "user", content: chat.ask },
-        { role: "assistant", content: chat.answer },
+        {
+          role: "assistant",
+          content: [chat.analysis, chat.answer].filter(Boolean).join("\n\n"),
+        },
       );
     }
     history
@@ -526,7 +765,10 @@ function Workspace() {
       .forEach((turn) => {
         items.push(
           { role: "user", content: turn.question },
-          { role: "assistant", content: turn.answer },
+          {
+            role: "assistant",
+            content: [turn.analysis, turn.answer].filter(Boolean).join("\n\n"),
+          },
         );
       });
     return items;
@@ -547,8 +789,10 @@ function Workspace() {
         {
           id: turnId,
           question,
+          analysis: "",
           answer: "",
           products: [],
+          nextQuestions: [],
           tools: [],
           status: "loading",
         },
@@ -580,8 +824,11 @@ function Workspace() {
           turn.id === turnId
             ? {
                 ...turn,
+                analysis:
+                  response.analysis || "明白了，我会结合你的需求继续梳理和筛选。",
                 answer: response.answer,
                 products: recommended,
+                nextQuestions: (response.next_questions || []).slice(0, 3),
                 tools: response.tool_calls,
                 status: "done",
               }
@@ -779,7 +1026,10 @@ function Workspace() {
       <button
         key={i}
         className={"item " + (i === chosen ? "chosen" : "")}
-        onClick={() => compare(i)}
+        onClick={() => {
+          if (modal === "商品对比") inspect(i);
+          else compare(i);
+        }}
       >
         <img src={products[i].image} alt="" />
         <span className="grow text-left">
@@ -790,8 +1040,37 @@ function Workspace() {
       </button>
     );
   }
+  function previewComparedProduct(item: UiProduct) {
+    const productIndex = products.findIndex((product) => product.id === item.id);
+    if (productIndex < 0) return;
+    select(productIndex);
+    setBack(null);
+    panel("商品详情");
+  }
+  function nextQuestionBubbles(items: string[]) {
+    if (!items.length) return null;
+    return (
+      <div className="next-question-list" aria-label="下一步可以这样问">
+        {items.slice(0, 3).map((question) => (
+          <button
+            type="button"
+            key={question}
+            className="next-question-bubble"
+            onClick={() => void send(question)}
+            disabled={sending}
+          >
+            <Sparkles size={15} />
+            <span>{question}</span>
+          </button>
+        ))}
+      </div>
+    );
+  }
   return (
-    <div className="workspace flex h-dvh" onClick={() => menu && toggle(false)}>
+    <div
+      className={"workspace flex h-dvh " + (modal === "商品对比" ? "comparing" : "")}
+      onClick={() => menu && toggle(false)}
+    >
       {left && (
         <>
           {!mobile && <div className="shade min-[1081px]:hidden" onClick={() => nav(false)} />}
@@ -929,7 +1208,7 @@ function Workspace() {
           <Share key={active} lines={shareLines()} close={() => shareMode(false)} />
         ) : (
           <>
-            <div ref={feed} className="overflow-y-auto flex-1">
+            <div ref={feed} className="overflow-y-auto flex-1 chat-feed">
               <div className="wrap feed">
                 {dataNotice && (
                   <div className="service-notice" role="status">
@@ -947,9 +1226,21 @@ function Workspace() {
                   <Avatar />
                   <div className="grow min-w-0">
                     <div className="agent">
-                      智选助手 <span>AI</span>
+                      恩静 <span>AI</span>
                     </div>
-                    <p>{chat.answer}</p>
+                    <div className="answer-stack">
+                      {chat.analysis && (
+                        <div className="answer-bubble analysis-bubble">
+                          <div className="analysis-label">
+                            <Sparkles size={14} />
+                            分析
+                          </div>
+                          <AnswerRenderer content={chat.analysis} />
+                        </div>
+                      )}
+                      <div className="answer-bubble result-bubble">
+                        <AnswerRenderer content={chat.answer} />
+                      </div>
                     {shopping && (
                       <>
                         <button className="tools" onClick={() => expand(!tools)}>
@@ -967,48 +1258,29 @@ function Workspace() {
                             参数筛选：来自 MySQL mock 商品库，价格与规格随服务实时更新
                           </div>
                         )}
-                        <p>
+                        <p className="rail-intro">
                           当前目录有 <strong>{products.length} 款</strong>笔记本，可以先从这些候选开始：
                         </p>
-                        <div className="cards">
-                          {products.map((p, i) => (
-                            <article
-                              key={p.id}
-                              className={
-                                right === "商品详情" && !back && selected === i ? "viewing" : ""
-                              }
-                            >
-                              <div className="flex items-center justify-between">
-                                <small>{p.label}</small>
-                                {heart(i)}
-                              </div>
-                              <button
-                                onClick={() => inspect(i)}
-                                className="product-link block w-full text-left"
-                              >
-                                <img src={p.image} alt={p.name} />
-                                <h3>{p.name}</h3>
-                                <div className="spec">
-                                  {p.cpu} · {p.gpu}
-                                  <br />
-                                  {p.memoryGb}GB · {storageLabel(p)} SSD
-                                </div>
-                                <div className="flex justify-between items-center">
-                                  <b>{money(i)}</b>
-                                  <ChevronRight size={16} />
-                                </div>
-                              </button>
-                            </article>
-                          ))}
-                        </div>
+                        <RecommendationRail
+                          items={products}
+                          catalog={products}
+                          ariaLabel="当前推荐商品"
+                          favoriteIndices={favorites}
+                          detailOpen={right === "商品详情" && !back}
+                          selectedIndex={selected}
+                          onInspect={inspect}
+                          onFavorite={(productIndex) => void toggleFavorite(productIndex)}
+                        />
+                        {nextQuestionBubbles(chat.nextQuestions || [])}
                         <p className="tip">
                           <Sparkles size={17} />
                           <span>
-                            告诉我预算、用途和偏好，智选 Agent 会查询同一份商品目录并继续追问筛选。
+                            告诉我预算、用途和偏好，恩静会查询同一份商品目录并继续追问筛选。
                           </span>
                         </p>
                       </>
                     )}
+                    </div>
                   </div>
                 </div>
                 {history.map((turn) => (
@@ -1021,55 +1293,61 @@ function Workspace() {
                       <Avatar />
                       <div className="grow min-w-0">
                         <div className="agent">
-                          智选助手 <span>AI</span>
+                          恩静 <span>AI</span>
                         </div>
-                        {turn.status === "loading" ? (
-                          <div className="agent-thinking" role="status">
-                            <span />
-                            <span />
-                            <span />
-                            正在查询商品与订单服务
-                          </div>
-                        ) : (
-                          <p className={turn.status === "error" ? "agent-error" : ""}>
-                            {turn.answer}
-                          </p>
-                        )}
-                        {turn.status === "done" && turn.tools.length > 0 && (
-                          <div className="tool-trace">
-                            <Check size={13} />
-                            已通过 {turn.tools.map(toolName).join("、")} 获取业务数据
-                          </div>
-                        )}
-                        {turn.status === "done" && turn.products.length > 0 && (
-                          <div className="reply-picks" aria-label="本轮推荐商品">
-                            {turn.products.map((item) => {
-                              const productIndex = products.findIndex(
-                                (product) => product.id === item.id,
-                              );
-                              return (
-                                <button
-                                  type="button"
-                                  key={item.id}
-                                  className="reply-pick"
-                                  onClick={() => {
-                                    if (productIndex >= 0) inspect(productIndex);
-                                  }}
-                                >
-                                  <img src={item.image} alt="" />
-                                  <span>
-                                    <strong>{item.name}</strong>
-                                    <small>
-                                      {item.gpu} · {item.memoryGb}GB
-                                    </small>
-                                    <b>{currency(item.price)}</b>
-                                  </span>
-                                  <ChevronRight size={15} />
-                                </button>
-                              );
-                            })}
-                          </div>
-                        )}
+                        <div className="answer-stack">
+                          {turn.status === "done" && turn.analysis && (
+                            <div className="answer-bubble analysis-bubble">
+                              <div className="analysis-label">
+                                <Sparkles size={14} />
+                                分析
+                              </div>
+                              <AnswerRenderer content={turn.analysis} />
+                            </div>
+                          )}
+                          {turn.status === "loading" ? (
+                            <div className="agent-thinking answer-bubble" role="status">
+                              <span />
+                              <span />
+                              <span />
+                              正在分析需求并查询业务服务
+                            </div>
+                          ) : (
+                            turn.status !== "error" && (
+                              <div className="answer-bubble result-bubble">
+                                <AnswerRenderer content={turn.answer} />
+                              </div>
+                            )
+                          )}
+                          {turn.status === "error" && (
+                            <div className="answer-bubble answer-error">
+                              <AnswerRenderer content={turn.answer} />
+                            </div>
+                          )}
+                          {turn.status === "done" && turn.tools.length > 0 && (
+                            <div className="tool-trace">
+                              <Check size={13} />
+                              已通过 {turn.tools.map(toolName).join("、")} 获取业务数据
+                            </div>
+                          )}
+                          {turn.status === "done" &&
+                            turn.products.length > 0 && (
+                              <RecommendationRail
+                                items={turn.products}
+                                catalog={products}
+                                ariaLabel="本轮推荐商品"
+                                favoriteIndices={favorites}
+                                detailOpen={right === "商品详情" && !back}
+                                selectedIndex={selected}
+                                onInspect={inspect}
+                                onFavorite={(productIndex) =>
+                                  void toggleFavorite(productIndex)
+                                }
+                              />
+                            )}
+                          {turn.status === "done" &&
+                            nextQuestionBubbles(turn.nextQuestions)}
+                        </div>
                       </div>
                     </div>
                   </div>
@@ -1077,21 +1355,23 @@ function Workspace() {
               </div>
             </div>
             <div className="wrap bottom">
-              {shopping && (
-                <div className="chips">
-                  {questions.map((q, i) => (
+              {(compareProducts.length > 1 || bottomQuestions.length > 0) && (
+                <div className={"chips " + (isFreshConversation ? "cold-start" : "")}>
+                  {compareProducts.length > 1 && (
                     <button
-                      key={q}
+                      key="compare-products"
                       onClick={() => {
-                        if (i) send(q);
-                        else {
-                          compare(selected);
-                          open("商品对比");
-                        }
+                        open("商品对比");
                       }}
                     >
-                      {i === 0 && <Scale size={15} />}
-                      {q}
+                      <Scale size={15} />
+                      {compareButtonLabel(compareProducts.length)}
+                    </button>
+                  )}
+                  {bottomQuestions.map((question) => (
+                    <button key={question} onClick={() => void send(question)}>
+                      <Sparkles size={15} />
+                      {question}
                     </button>
                   ))}
                 </div>
@@ -1452,11 +1732,14 @@ function Workspace() {
         </div>
       )}
       {modal && (
-        <div className="overlay" onClick={() => open("")}>
+        <div
+          className={"overlay " + (modal === "商品对比" ? "compare-overlay" : "")}
+          onClick={() => open("")}
+        >
           <div
             role="dialog"
             aria-modal="true"
-            className="dialog"
+            className={"dialog " + (modal === "商品对比" ? "compare-dialog" : "")}
             onClick={(e) => e.stopPropagation()}
           >
             <h2>
@@ -1491,21 +1774,37 @@ function Workspace() {
               </>
             )}
             {modal === "商品对比" &&
-              products.map((p, i) => (
-                <div key={i} className="mb-4">
-                  {row(i)}
+              compareProducts.map((p) => {
+                const productIndex = products.findIndex((product) => product.id === p.id);
+                const viewing =
+                  productIndex >= 0 &&
+                  right === "商品详情" &&
+                  !back &&
+                  selected === productIndex;
+                return (
+                <div
+                  key={p.id}
+                  className={"compare-product-card " + (viewing ? "chosen" : "")}
+                >
+                  <button
+                    className="item compare-item"
+                    onClick={() => previewComparedProduct(p)}
+                  >
+                    <img src={p.image} alt="" />
+                    <span className="grow text-left">
+                      {p.name}
+                      <b>{currency(p.price)}</b>
+                    </span>
+                    <i>{viewing && <Check size={12} strokeWidth={3} />}</i>
+                  </button>
                   <p>
                     {p.cpu} · {p.gpu} · {p.screen}
                     <br />
                     {p.reason}
                   </p>
                 </div>
-              ))}
-            {modal === "商品对比" && (
-              <button className="primary" onClick={() => inspect(comparison)}>
-                查看所选商品详情
-              </button>
-            )}
+                );
+              })}
             {modal === "确认订单" && (
               <>
                 {row(selected)}

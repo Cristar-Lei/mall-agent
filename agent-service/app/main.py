@@ -4,7 +4,7 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
-from .agent import build_agent
+from .agent import build_agent, build_welcome_agent
 from .agent_loop import AgentLoop
 from .api import api_router
 from .api.chat_controller import ChatController
@@ -23,12 +23,15 @@ logger = logging.getLogger(settings.service.name)
 async def lifespan(app: FastAPI):
     mall = MallClient(settings)
     shopping_agent = build_agent(settings, mall)
+    welcome_agent = build_welcome_agent(settings)
     agent_loop = AgentLoop(settings)
     app.state.settings = settings
     app.state.shopping_agent = shopping_agent
+    app.state.welcome_agent = welcome_agent
     app.state.agent_loop = agent_loop
     app.state.chat_controller = ChatController(
         agent=shopping_agent,
+        welcome_agent=welcome_agent,
         agent_loop=agent_loop,
         settings=settings,
     )

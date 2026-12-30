@@ -35,6 +35,23 @@ class ChatRequest(BaseModel):
     history: list[HistoryMessage] = Field(default_factory=list, max_length=40)
 
 
+class WelcomeRequest(BaseModel):
+    conversation_id: str | None = Field(
+        default=None,
+        min_length=8,
+        max_length=80,
+        pattern=r"^[A-Za-z0-9_-]+$",
+    )
+    variation: str = Field(default="", max_length=80)
+
+
+class WelcomeResponse(BaseModel):
+    greeting: str
+    agent: str
+    provider: str
+    model: str
+
+
 class ProductImageRead(BaseModel):
     id: int
     url: str
@@ -64,12 +81,14 @@ class ProductRead(BaseModel):
 
 
 class ChatResponse(BaseModel):
+    analysis: str
     answer: str
     conversation_id: str
     agent: str
     provider: str
     model: str
     products: list[ProductRead] = Field(default_factory=list)
+    next_questions: list[str] = Field(default_factory=list, max_length=3)
     tool_calls: list[str] = Field(default_factory=list)
 
 

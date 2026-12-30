@@ -19,7 +19,7 @@ flowchart LR
     W -->|/api/mall/*| M[mall-service<br/>FastAPI + SQLAlchemy]
     A -.->|MALL_SERVICE_URL| M
     M -->|PyMySQL| D[(MySQL 8.4<br/>my_mall)]
-    A -.->|DeepSeek Chat Completions<br/>仅配置密钥后| O[DeepSeek]
+    A -.->|OpenAI-compatible Chat Completions<br/>配置模型接口后| O[任意兼容模型服务]
 ```
 
 ### web
@@ -37,16 +37,18 @@ flowchart LR
 ### agent-service
 
 - Uvicorn 监听 `8001`。
-- `agent-service/config/agent.yaml` 提供运行配置；`app/agent.py` 只负责装配 `agents.Agent`，不创建模型 HTTP 客户端，也不内嵌 Prompt 或工具实现。不强制要求模型密钥，因此基础设施可以先独立启动和自检。
+- `config/config.yaml` 提供 Agent 与 Mall Service 的统一启动配置；`config/config.example.yaml` 是无密钥模板。`app/agent.py` 只负责装配 `agents.Agent`，不创建模型 HTTP 客户端，也不内嵌 Prompt 或工具实现。不强制要求模型密钥，因此基础设施可以先独立启动和自检。
 - `app/api/` 是 FastAPI 后端路由控制层：`router.py` 汇总路由，`system_routes.py` 提供健康接口，`chat_routes.py` 接收 `/v1/chat`，`chat_controller.py` 管理对话流程和 `SQLiteSession`、调用 `AgentLoop`、组织响应。`main.py` 不再定义业务路由。
-- `app/llm/` 是模型 HTTP 边界：`chat_model.py` 根据 YAML 模型配置创建 `AsyncOpenAI` 客户端，并返回 Agents SDK 的 `OpenAIChatCompletionsModel`。`agent.py` 只接收构造后的模型对象，不直接引用 OpenAI/DeepSeek HTTP 客户端。
-- YAML 提供 provider、模型名、Base URL、温度、输出上限与超时；`api_key` 是 `${DEEPSEEK_API_KEY}` 占位符，实际值只从进程环境或本地 `.env` 取得。
+- `app/response_parser.py` 解析模型按要求输出的分析、最终结果与下一步问题三段内容；兼容模型未遵守标签格式时，根据工具结果提供安全降级。`ChatResponse` 分别返回 `analysis`、`answer`、`next_questions` 与候选商品。
+- `app/llm/` 是通用模型 HTTP 边界：`chat_model.py` 根据 YAML 的 Base URL、密钥和模型名创建 `AsyncOpenAI` 客户端，并返回 Agents SDK 的 `OpenAIChatCompletionsModel`。任何提供兼容 Chat Completions 接口的模型服务都可以接入；`agent.py` 不直接引用具体供应商客户端。
+- YAML 提供 provider、模型名、Base URL、密钥、温度、输出上限与超时；密钥直接从本机 `config/config.yaml` 读取。实际文件已被 Git 忽略，模板不包含真实密钥；服务不读取 `.env` 或启动进程环境中的密钥。
 - `/health` 返回 API、Agents SDK 运行时、供应商、模型名和密钥配置状态。
-- `/v1/chat` 在未配置 `DEEPSEEK_API_KEY` 时返回 503；配置后由 `app/agent_loop.py` 中的 `AgentLoop` 调用 `Runner.run`，每次运行携带 `ShoppingContext` 与 `SQLiteSession`。
+- `/v1/chat` 在 `config/config.yaml` 的 `model.api_key` 为空时返回 503；配置后由 `app/agent_loop.py` 中的 `AgentLoop` 调用 `Runner.run`，每次运行携带 `ShoppingContext` 与 `SQLiteSession`。
 - Agent Loop 使用 `Runner.run` 完成 ReAct 过程：模型推理并选择最终回答或工具调用，SDK 执行工具，工具观察结果写回会话，再继续推理直到最终回答或 `runtime.max_turns`。
 - ReAct 中模型调用最终经由 `app/llm/chat_model.py` 构造的模型对象发起 HTTPS 请求；真实网络传输由 OpenAI SDK 的 `AsyncOpenAI` 客户端承担，业务层不直接拼接模型请求 URL 或请求体。
 - `app/tools/` 是工具边界：`shopping.py` 定义 `search_products`、`get_product_details`、`list_orders`，`mall_client.py` 封装对 Mall Service 的 HTTP 调用。工具只读，不直接访问 MySQL，也不提供下单或支付写权限。
-- Prompt 位于 `prompts/shopping_agent.md`，YAML 的 `agent.instructions_file` 指向该 Markdown 文件；`agent.py` 启动时读取并传给 Agent，Prompt 修改不需要改 Python 代码。
+- 导购 Prompt 位于 `prompts/shopping_agent.md`，开场白 Prompt 位于 `prompts/welcome_agent.md`；YAML 的 `agent.instructions_file` 与 `agent.welcome_instructions_file` 分别指向它们。`agent.py` 启动时读取并构造两个无状态入口，Prompt 修改不需要改 Python 代码。
+- 新建会话时前端调用 `POST /v1/welcome`。`ChatController` 为每次请求生成随机变化编号和切入角度提示，通过独立的 `welcome_agent` 调用模型生成 1 至 2 句开场白；该 Agent 不注册业务工具、不写入会话历史。模型不可用时前端只展示明确的降级开场白。
 - SQLite 会话文件默认是 `agent-service/data/conversations.sqlite3`，Compose 中位于 `agent_data` 卷的 `/data/conversations.sqlite3`。客户端传入的旧历史只用于首次初始化空会话。
 
 ### mall-service
@@ -99,8 +101,8 @@ GET /api/agent/health
     "mall_service_configured": "ok"
   },
   "agent_runtime": "ready",
-  "provider": "deepseek",
-  "model": "deepseek-chat",
+  "provider": "openai-compatible",
+  "model": "",
   "model_configured": false,
   "openai_configured": false
 }
@@ -138,13 +140,17 @@ Mall Service 无法查询 MySQL 时返回 HTTP 503 和 `status: degraded`，`/st
 页面入口为 `http://localhost:3000/`，源码位于 `web/src/`：
 
 - `App.tsx`：多轮导购对话、商品推荐、商品详情、收藏、订单、收银台与对比弹窗。
+- `components/AnswerRenderer.tsx`：独立的 Markdown 渲染层，将模型返回的标题、列表、粗体、表格、代码块、链接和换行安全渲染为 React 元素，不执行原始 HTML。
 - `Conversations.tsx`：会话置顶、分组、归档、批量操作、重命名和删除。
+- 会话列表会写入浏览器 `localStorage`。永久删除会从 `Chat[]` 中真正移除条目，并同步重映射消息、会话 ID 和当前索引；刷新页面后已删除会话不会重新出现。
 - `Share.tsx` 与 `shareCard.ts`：会话选择、链接、二维码和微信分享卡片。
 - `services/agent.ts` 与 `services/mall.ts`：同源 Agent/Mall API 客户端与类型。
 - `index.css`：从 Figma Make 包恢复的 Tailwind/设计样式。
 - `public/0.webp`、`1.webp`、`2.webp` 与 `public/assets/products/*`：三款笔记本图片；后者与 MySQL 种子中的图片 URL 对齐。
 
 页面首次加载时请求 `/api/mall/v1/products`、收藏和订单；发送或追问时请求 `/api/agent/v1/chat`。Mall Service 不可用时，商品区保留内置演示数据并明确显示降级提示。
+
+AI 回复按“分析气泡 → 结果气泡”顺序展示；推荐商品使用横向卡片轨道，超出内容宽度时显示与卡片同蓝色系的原生横向滚动条。鼠标只要位于卡片轨道内，普通纵向滚轮或触摸板滑动都会转换为横向滚动，并阻止事件继续滚动页面；轨道外不拦截滚轮。商品卡下方会显示模型生成的下一步问题气泡，点击后直接继续对话。普通对话的底部推荐栏仅保留“对比下”（候选数大于等于 2 时显示），不再重复模型生成的下一步问题；只有新建且尚未发言的冷启动会话，底部才展示 2 条会自动换行的引导问题，不产生横向滚动条。各深色、浅色服务区的纵向滚动条也分别沿用所在区域的配色。对比弹窗隐藏滚动条但保留滚动能力，每个商品的图片、名称、价格、规格和推荐理由统一放在一张圆角卡片中；点击商品后弹窗保持打开，并在右侧显示商品详情。
 
 ## 5. `/status` 页面
 
@@ -161,7 +167,7 @@ Mall Service 无法查询 MySQL 时返回 HTTP 503 和 `status: degraded`，`/st
 - 每个请求超时 5 秒。
 - 每 15 秒自动巡检一次，也可点击「重新自检」。
 - 页面对每个通道展示角色、技术栈、探测地址、往返耗时和运行信息。
-- 若 Agent Service 在线但未配置 DeepSeek 密钥，启动状态仍为在线，页面会提示模型对话不可用。
+- 若 Agent Service 在线但模型配置不完整，启动状态仍为在线，页面会提示模型对话不可用。
 
 ## 6. Docker 部署
 
@@ -180,9 +186,11 @@ Mall Service 无法查询 MySQL 时返回 HTTP 503 和 `status: degraded`，`/st
 
 ## 7. 配置与扩展边界
 
-- 模型与运行参数以 `agent-service/config/agent.yaml` 为主，Prompt 位于 `agent-service/prompts/*.md`；Compose 只读挂载这两个目录，密钥和部署环境差异通过 `.env`/环境变量注入，样例见 `.env.example`。
+- 模型、Agent、Mall Service、MySQL 账号密码和宿主机端口统一放在 `config/config.yaml`；Prompt 位于 `agent-service/prompts/*.md`。Compose 只读挂载实际 YAML 与 Prompt 目录，两个应用服务直接从 YAML 读取模型密钥、数据库和接口配置。Make 设置 `COMPOSE_DISABLE_ENV_FILE=1`，不会读取 `.env`，仓库也不提供 `.env.example`。
+- `scripts/compose.py` 是 Docker 启动包装层：读取 YAML 后仅在 Compose 调用过程中提供 MySQL 初始化和端口映射所需的变量，避免依赖 `.env`；模型密钥不会传入 Compose。对已初始化的 MySQL 卷，它会生成被忽略的运行时同步 SQL，并挂载为 MySQL `--init-file`，使图形中心修改账号密码后重启即可幂等同步，不会删除业务数据卷。
+- 根目录 `configure.py` 是跨平台 Tkinter 图形配置器，提供分页表单、逐字段说明、Docker/本地地址预设、模型连接测试、可用模型下拉列表、数值与 URL 校验和原子保存；数据库密码与各类接口端口也在这里维护。
 - Web 不直接连接 MySQL；Agent Service 不直接连接 MySQL。
 - 新业务 API 应继续放在 Mall Service，并由 Agent Service 通过只读或显式授权的工具调用。
-- 当前已实现 DeepSeek 多轮对话、商品推荐、只读订单查询和 mock 写操作；鉴权、库存并发、真实支付与跨实例会话存储仍属于后续阶段。
+- 当前已实现任意 OpenAI 兼容模型的多轮对话、商品推荐、只读订单查询和 mock 写操作；鉴权、库存并发、真实支付与跨实例会话存储仍属于后续阶段。
 - 生产部署必须替换样例 MySQL 密码、限制数据库端口暴露，并在入口层增加 TLS 与鉴权。
 

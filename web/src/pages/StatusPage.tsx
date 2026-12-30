@@ -243,8 +243,8 @@ export default function StatusPage() {
       return "等待 Agent 健康信息";
     }
     return agentService.detail.includes("未配置")
-      ? "DEEPSEEK_API_KEY 尚未配置；启动状态正常，导购对话会返回 503。"
-      : "DeepSeek 模型配置已就绪，可以继续多轮导购对话。";
+      ? "模型 API 密钥尚未配置；请运行 make config-ui，在 config/config.yaml 中填写。"
+      : "模型配置已就绪，可以继续多轮导购对话。";
   }, [agentService]);
 
   return (
