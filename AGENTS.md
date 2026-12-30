@@ -4,11 +4,11 @@
 
 ## 项目定位
 
-`my-mall` 是「智选 Agent」电商导购工作台的 monorepo。当前阶段完成可部署的三服务底座、MySQL mock 业务库和 `/status` 页面，后续再逐步还原 Figma Make 原型业务。
+`my-mall` 是「智选 Agent」电商导购工作台的 monorepo。当前阶段已完成可部署的三服务底座、MySQL mock 业务库、根据 `code.zip` 复原的根路径 Figma Make Demo，以及独立 `/status` 页面。
 
 ## 目录职责
 
-- `web/`：React + TypeScript + Vite；容器中由 Nginx 托管并反向代理内部 API。
+- `web/`：React + TypeScript + Vite；`index.html`/`App.tsx` 是根路径 Figma Make Demo，`status.html`/`status-main.tsx` 是独立 `/status` 页面；容器中由 Nginx 托管并反向代理内部 API。
 - `agent-service/`：Python + FastAPI + OpenAI Agents SDK + Uvicorn；负责导购 Agent。
 - `mall-service/`：Python + FastAPI + SQLAlchemy + Uvicorn；负责 mock 商品/订单，只有此服务访问 MySQL。
 - `doc/`：架构、数据库和长期设计说明。结构性变更必须同步更新。
@@ -20,12 +20,13 @@
 
 1. Web 不得直接连接 MySQL；Agent Service 不得绕过 Mall Service 直接连接 MySQL。
 2. 浏览器请求统一走同源 `/api/agent/*`、`/api/mall/*`；Nginx 与 Vite 代理规则必须保持等价。
-3. 不在代码、日志、文档或导出对话中写入真实密钥。部署密钥只进入环境变量或本地 `.env`，`.env` 已被忽略。
-4. 健康接口成功响应的公共字段保持 `status: "ok"` 和 `service`；`/status` 和 `scripts/check.*` 依赖这些契约。
-5. Agent Service 在未配置 `OPENAI_API_KEY` 时必须仍能启动并通过基础设施健康检查；只有实际模型调用返回 503。
-6. Mall Service `/health` 必须真实探测 MySQL，不能改成只返回静态 `ok`。
-7. 删除容器使用 `make stop`；`make reset` 会删除本地 MySQL 卷，除非用户明确要求，否则不要执行。
-8. 修改 Compose 服务、端口、健康检查或环境变量时，同时更新 `.env.example`、README 和相关 doc。
+3. `/` Demo 与 `/status` 必须继续保持独立 HTML 入口和独立 CSS，避免 Figma Make 的 Tailwind/全局样式影响状态页。
+4. 不在代码、日志、文档或导出对话中写入真实密钥。部署密钥只进入环境变量或本地 `.env`，`.env` 已被忽略。
+5. 健康接口成功响应的公共字段保持 `status: "ok"` 和 `service`；`/status` 和 `scripts/check.*` 依赖这些契约。
+6. Agent Service 在未配置 `OPENAI_API_KEY` 时必须仍能启动并通过基础设施健康检查；只有实际模型调用返回 503。
+7. Mall Service `/health` 必须真实探测 MySQL，不能改成只返回静态 `ok`。
+8. 删除容器使用 `make stop`；`make reset` 会删除本地 MySQL 卷，除非用户明确要求，否则不要执行。
+9. 修改 Compose 服务、端口、健康检查或环境变量时，同时更新 `.env.example`、README 和相关 doc。
 
 ## 数据库规则
 
@@ -53,6 +54,7 @@ Windows 与 macOS 的自动分发见 `Makefile`；也可显式使用 `make check
 - Python 变化：在对应服务运行 `pytest`，并检查导入/类型明显错误。
 - Web 变化：`npm run build`。
 - Compose、Nginx 或健康接口变化：`make start` 后执行 `make check`。
+- `/` Demo 变化：至少验证桌面/移动布局、商品图片加载、对比弹窗、收藏、下单和会话切换。
 - `/status` 变化：至少检查加载、三服务在线、一个服务离线时的降级状态和键盘焦点。
 
 ## Codex 对话导出

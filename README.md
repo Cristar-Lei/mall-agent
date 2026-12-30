@@ -1,8 +1,8 @@
 # my-mall · 智选 Agent 电商导购工作台
 
-这是一个以 Figma Make「电商导购工作台」为业务原型初始化的 monorepo。当前版本先交付可部署的基础底座：
+这是一个以 Figma Make「电商导购工作台」为业务原型初始化的 monorepo。当前版本已交付可部署基础底座，并从 `code.zip` 复原完整 Demo：
 
-- React + Vite 前端与 `/status` 系统状态页
+- React + Vite 导购工作台 Demo（根路径 `/`）与独立 `/status` 系统状态页
 - Python + FastAPI + OpenAI Agents SDK 导购 Agent 服务
 - Python + FastAPI + MySQL 的 mock 业务服务
 - Docker Compose 一键部署、健康检查与跨平台 Make 命令
@@ -101,11 +101,13 @@ make stop
 - `/healthz` 的 Web 状态；
 - `/api/agent/health` 的 Agent 状态；
 - `/api/mall/health` 以及真实 MySQL 查询结果；
+- 根路径 `/` 的 Figma Make Demo 页面 HTTP 200；
 - `/status` 页面 HTTP 200；
 - MySQL 种子返回 3 个商品。
 
 ### 3. 访问
 
+- 导购工作台 Demo：<http://localhost:3000/>
 - 系统状态页：<http://localhost:3000/status>
 - Web 健康检查：<http://localhost:3000/healthz>
 - Agent 健康检查：<http://localhost:3000/api/agent/health>
@@ -210,7 +212,7 @@ cd web
 npm.cmd run dev
 ```
 
-开发地址为 <http://localhost:5173/status>。Vite 将 `/api/agent` 代理到 `8001`，将 `/api/mall` 代理到 `8002`。
+Demo 开发地址为 <http://localhost:5173/>，状态页为 <http://localhost:5173/status>。Vite 将 `/api/agent` 代理到 `8001`，将 `/api/mall` 代理到 `8002`。
 
 本地测试：
 
@@ -252,11 +254,12 @@ make check
 
 ## 当前边界
 
-这是初始化底座与状态页，不是完整商城：
+当前已复原完整前台 Demo，但仍是产品原型而非生产商城：
 
 - OpenAI 对话已留出 API 与 Agents SDK 运行时，但尚未为 Agent 接入商品/订单工具。
 - Mall Service 目前是 mock，不含真实登录、库存、支付与并发控制。
-- 当前业务 UI 仅 `/status`；Figma Make 中的完整导购工作台将在后续里程碑迁移。
+- 根路径 Demo 目前使用 Figma Make 自带的浏览器端 mock 数据，尚未切换到 Agent Service 和 Mall Service API。
+- `/status` 是独立的系统状态入口，与 Demo 使用不同 HTML 入口和样式，避免 Tailwind/全局样式互相污染。
 - 生产前必须替换默认密码、限制 MySQL 外网暴露、增加 TLS、鉴权、备份和可观测性。
 
 ## Codex 对话导出
