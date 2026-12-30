@@ -45,6 +45,10 @@ wait_for web "http://127.0.0.1:${WEB_PORT}/healthz" web
 wait_for agent-service "http://127.0.0.1:${WEB_PORT}/api/agent/health" agent-service
 wait_for mall-service "http://127.0.0.1:${WEB_PORT}/api/mall/health" mall-service
 
+DEMO_URL="http://127.0.0.1:${WEB_PORT}/"
+curl -fsS --max-time 5 "$DEMO_URL" | grep -q 'id="root"'
+printf '  [OK] %-14s %s\n' demo-page "$DEMO_URL"
+
 STATUS_URL="http://127.0.0.1:${WEB_PORT}/status"
 curl -fsS --max-time 5 "$STATUS_URL" | grep -q 'id="root"'
 printf '  [OK] %-14s %s\n' status-page "$STATUS_URL"

@@ -74,6 +74,13 @@ foreach ($check in $checks) {
     Write-Host ("  [OK] {0,-14} {1}" -f $check.Name, $check.Url)
 }
 
+$demoUrl = "http://127.0.0.1:$webPort/"
+$demoPage = Invoke-WebRequest -Uri $demoUrl -UseBasicParsing -TimeoutSec 5
+if ($demoPage.StatusCode -ne 200 -or $demoPage.Content -notmatch 'id="root"') {
+    throw "Demo page failed: $demoUrl"
+}
+Write-Host ("  [OK] {0,-14} {1}" -f "demo-page", $demoUrl)
+
 $statusUrl = "http://127.0.0.1:$webPort/status"
 $statusPage = Invoke-WebRequest -Uri $statusUrl -UseBasicParsing -TimeoutSec 5
 if ($statusPage.StatusCode -ne 200 -or $statusPage.Content -notmatch 'id="root"') {

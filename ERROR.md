@@ -25,6 +25,7 @@ docker info
 | PowerShell 禁止运行 `npm.ps1` | [PowerShell 阻止 npm 脚本](#powershell-阻止-npm-脚本) |
 | `npm install` 卡住或 `ENOTCACHED` | [npm 安装卡住或缓存不完整](#npm-安装卡住或缓存不完整) |
 | `/status` 某项显示离线 | [状态页显示服务离线](#状态页显示服务离线) |
+| 根路径 Demo 空白或商品图片缺失 | [根路径 Demo 空白或商品图片缺失](#根路径-demo-空白或商品图片缺失) |
 | Agent 在线但聊天返回 503 | [未配置 OpenAI 密钥](#未配置-openai-密钥) |
 | Mall 健康检查返回 503 | [Mall Service 无法连接 MySQL](#mall-service-无法连接-mysql) |
 | 商品数量不是 3 | [数据库初始化或种子数据缺失](#数据库初始化或种子数据缺失) |
@@ -400,6 +401,44 @@ vite ... building client environment for production...
 5. 修复后点击“重新自检”，或等待 15 秒自动巡检。
 
 如果 Mall Service 已停止，页面显示 502/504 对应的“服务连接失败，请确认服务已启动”属于预期降级，不是前端故障。
+
+### 根路径 Demo 空白或商品图片缺失
+
+**现象**
+
+- 打开 `/` 后没有出现 Figma Make 导购工作台。
+- 三张推荐卡片存在，但笔记本图片为空。
+- `/status` 正常，只有 `/` 异常。
+
+**原因**
+
+- 根路径由 `index.html`、`src/main.tsx`、`App.tsx` 和 Demo 的 `index.css` 构建。
+- `/status` 由独立的 `status.html`、`src/status-main.tsx` 和 `status.css` 构建，两者互不依赖。
+- 商品图来自 `web/public/0.webp`、`1.webp`、`2.webp`，缺少公共资源时页面本身仍会渲染，但图片请求返回 404。
+
+**解决方案**
+
+1. 确认资源可访问：
+
+   ```text
+   curl -I http://127.0.0.1:3000/0.webp
+   curl -I http://127.0.0.1:3000/1.webp
+   curl -I http://127.0.0.1:3000/2.webp
+   ```
+
+2. 重新构建 Web：
+
+   ```text
+   docker compose --env-file .env up -d --build --wait web
+   ```
+
+3. 执行完整自检，确认 `demo-page` 和 `status-page` 同时通过：
+
+   ```text
+   make check
+   ```
+
+4. 本地开发时分别使用 `http://localhost:5173/` 和 `http://localhost:5173/status`，不要用 Demo 的 hash 或 `/status` 地址打开工作台。
 
 ### 页面仍显示旧错误文案或旧静态资源
 
