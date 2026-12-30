@@ -1,22 +1,32 @@
-from agents import Agent
+from __future__ import annotations
+
+from agents import Agent, ModelSettings
 
 from .config import Settings
-
-INSTRUCTIONS = """
-你是「智选 Agent」，面向中文用户提供购物决策帮助。
-
-工作原则：
-1. 先确认预算、用途、偏好和限制；信息足够时直接给出有理由的推荐。
-2. 推荐商品时比较关键参数、价格和适用场景，不编造库存、价格、优惠或参数。
-3. 涉及订单、物流、支付或商品实时信息时，只依据可信工具结果回答；信息不足要明确说明。
-4. 回答简洁、自然、可执行。不要声称已经下单、付款或修改订单，除非工具调用确实完成。
-""".strip()
+from .llm import build_chat_model
+from .tools import MallClient, ShoppingContext, build_tools
 
 
-def build_agent(settings: Settings) -> Agent:
+def _load_instructions(settings: Settings) -> str:
+    prompt_path = settings.resolve_prompt_path()
+    if not prompt_path.is_file():
+        raise FileNotFoundError(f"Agent prompt not found: {prompt_path}")
+    instructions = prompt_path.read_text(encoding="utf-8").strip()
+    if not instructions:
+        raise ValueError(f"Agent prompt is empty: {prompt_path}")
+    return instructions
+
+
+def build_agent(settings: Settings, mall: MallClient | None = None) -> Agent[ShoppingContext]:
+    mall_client = mall or MallClient(settings)
     return Agent(
-        name="智选 Agent",
-        instructions=INSTRUCTIONS,
-        model=settings.openai_model,
+        name=settings.agent.name,
+        instructions=_load_instructions(settings),
+        model=build_chat_model(settings.model),
+        model_settings=ModelSettings(
+            temperature=settings.model.temperature,
+            max_tokens=settings.model.max_tokens,
+        ),
+        tools=build_tools(mall_client),
     )
 

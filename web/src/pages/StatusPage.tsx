@@ -243,8 +243,8 @@ export default function StatusPage() {
       return "等待 Agent 健康信息";
     }
     return agentService.detail.includes("未配置")
-      ? "OPENAI_API_KEY 尚未配置；启动状态正常，模型对话会返回 503。"
-      : "OpenAI 模型配置已就绪，可以继续接入导购对话。";
+      ? "DEEPSEEK_API_KEY 尚未配置；启动状态正常，导购对话会返回 503。"
+      : "DeepSeek 模型配置已就绪，可以继续多轮导购对话。";
   }, [agentService]);
 
   return (

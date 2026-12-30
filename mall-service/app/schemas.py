@@ -81,6 +81,12 @@ class CreateOrderRequest(BaseModel):
     customer_id: int = Field(default=1, gt=0)
 
 
+class FavoriteToggleResponse(BaseModel):
+    product_id: int
+    customer_id: int
+    favorited: bool
+
+
 class MessageResponse(BaseModel):
     message: str
 

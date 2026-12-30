@@ -108,7 +108,7 @@ MySQL 官方镜像只会在 **空数据卷首次初始化** 时执行 `docker-en
 - 查看表和种子数据：`make start` 后访问 `/api/mall/v1/products`。
 - 重建本地空库：`make reset` 会删除 `mysql_data` 卷，属于破坏性操作，仅在明确需要清空本地 mock 数据时使用。
 - 结构变更方式：新增 `003_xxx.sql` 等迁移并按顺序执行；不要依赖修改已应用过的 `001_schema.sql` 自动升级旧数据卷。
-- Agent 对话数据当前不存入 Mall Service 数据库；Agent Service 在本阶段保持无状态，后续需要持久化时另建 agent 领域表，避免跨服务写同一业务表。
+- Agent 多轮对话不存入 Mall Service 的 MySQL；Agent Service 使用 OpenAI Agents SDK 的 `SQLiteSession`，在独立的 `agent_data` 卷中保存会话。该数据属于 Agent 领域，避免跨服务写同一业务表。SQLite 会话由 SDK 管理，不是业务表结构迁移；MySQL 的会话与业务模型仍保持当前 3NF 设计。
 
 ## 8. 已知边界
 

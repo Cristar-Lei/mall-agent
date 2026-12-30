@@ -67,10 +67,15 @@ services:
     environment:
       APP_ENV: ${APP_ENV:-development}
       LOG_LEVEL: ${LOG_LEVEL:-INFO}
-      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
-      OPENAI_MODEL: ${OPENAI_MODEL:-gpt-4.1-mini}
+      DEEPSEEK_API_KEY: ${DEEPSEEK_API_KEY:-}
+      AGENT_CONFIG_FILE: /app/config/agent.yaml
+      AGENT_HISTORY_DB_PATH: /data/conversations.sqlite3
       MALL_SERVICE_URL: http://mall-service:8002
       CORS_ORIGINS: http://localhost:${WEB_PORT:-3000}
+    volumes:
+      - ./agent-service/config:/app/config:ro
+      - ./agent-service/prompts:/app/prompts:ro
+      - agent_data:/data
     ports:
       - "${AGENT_SERVICE_PORT:-8001}:8001"
     depends_on:
@@ -117,6 +122,7 @@ services:
 
 volumes:
   mysql_data:
+  agent_data:
 
 networks:
   my-mall:

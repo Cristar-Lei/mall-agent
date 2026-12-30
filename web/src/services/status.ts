@@ -37,9 +37,15 @@ const TARGETS: ServiceTarget[] = [
 function detailFromHealth(id: ServiceId, payload: HealthPayload): string {
   if (id === "agent") {
     const model = typeof payload.model === "string" ? payload.model : "模型待配置";
-    return payload.openai_configured
-      ? `运行时就绪 · ${model} · OpenAI 已配置`
-      : `运行时就绪 · ${model} · 未配置 OPENAI_API_KEY`;
+    const provider =
+      typeof payload.provider === "string" ? payload.provider : "模型供应商";
+    const configured =
+      typeof payload.model_configured === "boolean"
+        ? payload.model_configured
+        : payload.openai_configured;
+    return configured
+      ? `运行时就绪 · ${provider} / ${model} · 模型密钥已配置`
+      : `运行时就绪 · ${provider} / ${model} · 未配置 DEEPSEEK_API_KEY`;
   }
   if (id === "mall") {
     const detail = typeof payload.detail === "string" ? payload.detail : "";

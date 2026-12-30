@@ -1,3 +1,4 @@
+from decimal import Decimal
 from typing import Literal
 
 from pydantic import BaseModel, Field
@@ -10,19 +11,66 @@ class HealthResponse(BaseModel):
     environment: str
     checks: dict[str, str]
     agent_runtime: str
+    provider: str
     model: str
+    model_configured: bool
+    # Kept for /status compatibility; it now represents the configured model key.
     openai_configured: bool
+
+
+class HistoryMessage(BaseModel):
+    role: Literal["user", "assistant"]
+    content: str = Field(min_length=1, max_length=6000)
 
 
 class ChatRequest(BaseModel):
     message: str = Field(min_length=1, max_length=4000)
-    user_id: str = Field(default="demo-user", min_length=1, max_length=80)
+    conversation_id: str | None = Field(
+        default=None,
+        min_length=8,
+        max_length=80,
+        pattern=r"^[A-Za-z0-9_-]+$",
+    )
+    customer_id: int = Field(default=1, gt=0)
+    history: list[HistoryMessage] = Field(default_factory=list, max_length=40)
+
+
+class ProductImageRead(BaseModel):
+    id: int
+    url: str
+    alt_text: str
+    sort_order: int
+    is_primary: bool
+
+
+class ProductRead(BaseModel):
+    id: int
+    category_id: int
+    sku: str
+    name: str
+    brand: str
+    summary: str | None
+    price: Decimal
+    currency: str
+    cpu: str | None
+    gpu: str | None
+    memory_gb: int | None
+    storage_gb: int | None
+    screen_description: str | None
+    recommendation_label: str | None
+    recommendation_reason: str | None
+    status: str
+    images: list[ProductImageRead] = Field(default_factory=list)
 
 
 class ChatResponse(BaseModel):
     answer: str
+    conversation_id: str
     agent: str
+    provider: str
     model: str
+    products: list[ProductRead] = Field(default_factory=list)
+    tool_calls: list[str] = Field(default_factory=list)
 
 
 class InfoResponse(BaseModel):

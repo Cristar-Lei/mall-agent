@@ -26,7 +26,7 @@ docker info
 | `npm install` 卡住或 `ENOTCACHED` | [npm 安装卡住或缓存不完整](#npm-安装卡住或缓存不完整) |
 | `/status` 某项显示离线 | [状态页显示服务离线](#状态页显示服务离线) |
 | 根路径 Demo 空白或商品图片缺失 | [根路径 Demo 空白或商品图片缺失](#根路径-demo-空白或商品图片缺失) |
-| Agent 在线但聊天返回 503 | [未配置 OpenAI 密钥](#未配置-openai-密钥) |
+| Agent 在线但聊天返回 503 | [未配置 DeepSeek 密钥](#未配置-deepseek-密钥) |
 | Mall 健康检查返回 503 | [Mall Service 无法连接 MySQL](#mall-service-无法连接-mysql) |
 | 商品数量不是 3 | [数据库初始化或种子数据缺失](#数据库初始化或种子数据缺失) |
 | Codex 导出缺少回答或找不到会话 | [Codex 导出问题](#codex-导出问题) |
@@ -454,9 +454,9 @@ docker compose --env-file .env up -d --build --wait web
 
 然后强制刷新浏览器。若仍异常，检查 `docker compose logs web` 和 `/status` 返回的 HTML。
 
-## Agent Service 与 OpenAI
+## Agent Service 与 DeepSeek
 
-### 未配置 OpenAI 密钥
+### 未配置 DeepSeek 密钥
 
 **现象**
 
@@ -465,7 +465,7 @@ docker compose --env-file .env up -d --build --wait web
 
   ```text
   HTTP 503
-  OPENAI_API_KEY 未配置；服务已启动，但暂时不能调用模型。
+  DEEPSEEK_API_KEY 未配置；服务已启动，但暂时不能调用模型。
   ```
 
 **原因**
@@ -474,11 +474,10 @@ docker compose --env-file .env up -d --build --wait web
 
 **解决方案**
 
-在 `.env` 中配置：
+在本地 `.env` 中配置密钥。模型名、Base URL 等非密钥参数编辑 `agent-service/config/agent.yaml`：
 
 ```dotenv
-OPENAI_API_KEY=你的真实密钥
-OPENAI_MODEL=gpt-4.1-mini
+DEEPSEEK_API_KEY=你的真实密钥
 ```
 
 然后：
@@ -488,7 +487,7 @@ make restart
 make check
 ```
 
-不要把真实密钥写入 README、AGENTS.md、源码、日志或导出的 Codex 对话。
+不要把真实密钥写入 README、AGENTS.md、YAML、源码、日志或导出的 Codex 对话。YAML 中的 `api_key: ${DEEPSEEK_API_KEY}` 是环境变量占位符，不是真实密钥。
 
 ### 模型调用返回 502
 
@@ -500,16 +499,16 @@ Agent 健康检查为在线，但 `POST /api/agent/v1/chat` 返回 502。
 
 检查：
 
-- `OPENAI_API_KEY` 是否有效。
-- `OPENAI_MODEL` 是否是当前账号可用的模型。
-- 容器是否能访问 OpenAI API。
+- `DEEPSEEK_API_KEY` 是否有效且已通过 Compose 注入容器。
+- `agent-service/config/agent.yaml` 中的 `model.base_url` 与 `model.name` 是否正确。
+- 容器是否能访问 DeepSeek API（默认 `https://api.deepseek.com`）。
 - 账号额度或速率限制。
 
 ```text
 make logs
 ```
 
-日志中会记录 Agents SDK 调用失败；API 响应不会返回密钥。
+日志中会记录 Agents SDK 调用失败；API 响应不会返回密钥。若错误提示商品或订单工具不可用，再检查 `MALL_SERVICE_URL` 和 Mall 容器健康状态。
 
 ### agent-service 启动时报 OpenAI Agents SDK 导入错误
 
@@ -718,5 +717,5 @@ make check-win   # Windows；macOS 使用 make check-mac
 docker compose --env-file .env logs --tail=200
 ```
 
-提交问题记录时不要包含 `.env`、`OPENAI_API_KEY`、Docker `config.json` 或其他凭证。
+提交问题记录时不要包含 `.env`、`DEEPSEEK_API_KEY`、Docker `config.json` 或其他凭证。
 
