@@ -75,3 +75,55 @@
 ## 👤 User
 
 将这次的对话使用codex-export导出到codex_sessions里，名字叫SSE与步骤展示.md，也需要做到这个md只在该分支显示，但是master分支显示所有
+
+## 🤖 Codex
+
+已完成导出与分支隔离：
+
+- 已使用 `codex-export` 导出到 [SSE与步骤展示.md](D:/Yubo/my-mall/codex_sessions/SSE与步骤展示.md)。
+- 已抽查导出文件：
+  - Session ID、时间、来源、工作区、模型五项元数据完整。
+  - 正文标题只包含 `## 👤 User` 和 `## 🤖 Codex`。
+  - 不包含 reasoning、commentary、工具调用、工具输出或环境注入内容。
+- 已在 [codex_sessions/README.md](D:/Yubo/my-mall/codex_sessions/README.md) 增加当前分支的展示规则。
+- 当前 `流式输出+过程显示` 分支现在只保留 `README.md` 和 `SSE与步骤展示.md`。
+- 已只在当前分支提交隔离改动：`84089ed chore: 限定流式输出与过程显示分支会话`。
+- `main` 分支未改动，继续保留已有全部会话；合并当前功能分支时按现有规则保留 `main` 的导出并加入新文件，即可让 `main` 显示全部会话。
+
+本次提交只包含 `codex_sessions/` 的导出与隔离改动，之前的功能代码改动仍保持未提交状态。
+
+## 👤 User
+
+帮我把这次咱们做了什么记录在CHANGE.md中，按照CHANGE.md的格式和规则记录
+
+## 🤖 Codex
+
+已按现有格式在 [CHANGE.md](D:/Yubo/my-mall/CHANGE.md:5) 顶部新增当前分支记录：
+
+`## 2026-12-31 · 流式输出+过程显示 · 分支号 84089ed94ea08b8257006bb5092a0e9f2a8c730f`
+
+记录包含：
+
+- SSE 流式输出与增量解析
+- Agent 执行步骤生命周期与语义标签
+- 前端可折叠“执行过程”面板
+- Nginx 代理配置
+- 新增和扩展的测试
+- 文档更新
+- 对话导出及分支隔离
+- `20 passed`、Web 构建、`make start`、`make check` 等验证结果
+
+`git diff --check` 已通过，`CHANGE.md` 当前保持未提交状态。
+
+## 👤 User
+
+把：帮我把这次咱们做了什么记录在CHANGE.md中，按照CHANGE.md的格式和规则记录 以及 你的回答也追加进SSE与步骤展示.md里，此外确保SSE与步骤展示.md里的所有User都有配对的Codex回答
+
+## 🤖 Codex
+
+已完成更新和配对校验：
+
+- 已重新使用项目 `codex-export` 导出，将“记录到 CHANGE.md”这一轮的用户消息和对应 Codex 最终回答补入 `codex_sessions/SSE与步骤展示.md`。
+- 已追加本轮用户消息及对应的 Codex 回答。
+- 已核对全文所有 `## 👤 User` 与 `## 🤖 Codex` 标题：数量一致、严格交替，每个 User 后都有对应的 Codex 回答，没有孤立 User。
+- 文件继续保持 brief-only 格式，不包含 reasoning、commentary、工具调用、工具输出、system/developer 消息或环境注入内容。
