@@ -1,6 +1,67 @@
 name: my-mall
 
 services:
+  session-cache:
+    image: redis:7.4-alpine
+    restart: unless-stopped
+    command:
+      - redis-server
+      - --appendonly
+      - "yes"
+      - --appendfsync
+      - everysec
+      - --save
+      - "60"
+      - "1"
+      - --maxmemory-policy
+      - noeviction
+    ports:
+      - "127.0.0.1:${SESSION_CACHE_PORT}:6379"
+    volumes:
+      - agent_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+      start_period: 5s
+    networks:
+      - my-mall
+
+  session-archive:
+    image: mongo:8.0
+    restart: unless-stopped
+    command:
+      - mongod
+      - --replSet
+      - rs0
+      - --bind_ip_all
+      - --port
+      - "27017"
+    environment:
+      AGENT_ARCHIVE_DATABASE: ${SESSION_ARCHIVE_DATABASE}
+      TZ: UTC
+    ports:
+      - "127.0.0.1:${SESSION_ARCHIVE_PORT}:27017"
+    volumes:
+      - agent_sessions:/data/db
+      - ./agent-service/storage/init:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "mongosh",
+          "--quiet",
+          "--eval",
+          "quit(db.adminCommand('ping').ok ? 0 : 1)",
+        ]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+      start_period: 10s
+    networks:
+      - my-mall
+
   mysql:
     image: mysql:8.4
     restart: unless-stopped
@@ -65,11 +126,15 @@ services:
     volumes:
       - ./config/config.yaml:/config/config.yaml:ro
       - ./agent-service/prompts:/app/prompts:ro
-      - agent_data:/data
+      - agent_data:/legacy-data:ro
     ports:
       - "${AGENT_SERVICE_PORT}:8001"
     depends_on:
       mall-service:
+        condition: service_healthy
+      session-cache:
+        condition: service_healthy
+      session-archive:
         condition: service_healthy
     healthcheck:
       test:
@@ -113,6 +178,7 @@ services:
 volumes:
   mysql_data:
   agent_data:
+  agent_sessions:
 
 networks:
   my-mall:

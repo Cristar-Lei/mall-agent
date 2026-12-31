@@ -9,6 +9,13 @@ from .agent_loop import AgentLoop
 from .api import api_router
 from .api.chat_controller import ChatController
 from .config import get_settings
+from .storage import (
+    LegacyMigrationError,
+    MongoConversationArchive,
+    RedisSessionCache,
+    SessionArchiveUnavailable,
+    migrate_legacy_sqlite,
+)
 from .tools import MallClient
 
 settings = get_settings()
@@ -19,30 +26,92 @@ logging.basicConfig(
 logger = logging.getLogger(settings.service.name)
 
 
+def build_session_cache(settings) -> RedisSessionCache:
+    return RedisSessionCache(
+        settings.session_cache.redis_url,
+        timeout_seconds=settings.session_cache.timeout_seconds,
+    )
+
+
+def build_session_archive(settings) -> MongoConversationArchive:
+    return MongoConversationArchive(
+        settings.session_archive.mongodb_url,
+        settings.session_archive.database,
+        timeout_seconds=settings.session_archive.timeout_seconds,
+        replica_set_name=settings.session_archive.replica_set_name,
+    )
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     mall = MallClient(settings)
     shopping_agent = build_agent(settings, mall)
     welcome_agent = build_welcome_agent(settings)
     agent_loop = AgentLoop(settings)
+    cache = build_session_cache(settings)
+    archive = build_session_archive(settings)
+    archive_ready = False
+    try:
+        await archive.ensure_schema()
+        archive_ready = True
+    except SessionArchiveUnavailable:
+        logger.warning(
+            "MongoDB schema check failed; Agent remains available for health "
+            "checks and will retry archive operations when used"
+        )
+    if archive_ready:
+        legacy_path = settings.resolve_legacy_sqlite_path()
+        if legacy_path is not None:
+            try:
+                migration = await migrate_legacy_sqlite(
+                    legacy_path,
+                    archive,
+                    metadata={
+                        "agent": settings.agent.name,
+                        "provider": settings.model.provider,
+                        "model": settings.model.name,
+                    },
+                )
+            except (LegacyMigrationError, SessionArchiveUnavailable):
+                logger.exception(
+                    "Legacy SQLite migration failed; the source file was kept"
+                )
+            else:
+                if migration.imported_conversations:
+                    logger.info(
+                        "Legacy SQLite migration complete; conversations=%s "
+                        "items=%s skipped=%s invalid=%s",
+                        migration.imported_conversations,
+                        migration.imported_items,
+                        migration.skipped_conversations,
+                        migration.invalid_items,
+                    )
     app.state.settings = settings
     app.state.shopping_agent = shopping_agent
     app.state.welcome_agent = welcome_agent
     app.state.agent_loop = agent_loop
+    app.state.session_cache = cache
+    app.state.session_archive = archive
     app.state.chat_controller = ChatController(
         agent=shopping_agent,
         welcome_agent=welcome_agent,
         agent_loop=agent_loop,
         settings=settings,
+        cache=cache,
+        archive=archive,
     )
     logger.info(
-        "Agent runtime ready; provider=%s model=%s configured=%s history_db=%s",
+        "Agent runtime ready; provider=%s model=%s configured=%s "
+        "session_cache=redis session_archive=mongodb",
         settings.model.provider,
         settings.model.name,
         settings.model_configured,
-        settings.resolve_history_db_path(),
     )
-    yield
+    try:
+        yield
+    finally:
+        await cache.close()
+        await archive.close()
 
 
 app = FastAPI(

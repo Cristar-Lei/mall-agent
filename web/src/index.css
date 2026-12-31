@@ -2042,7 +2042,3 @@ nav.batch-nav {
   background: var(--blue);
   color: #fff;
 }
-.chips.cold-start {
-  flex-wrap: wrap;
-  overflow: visible;
-}

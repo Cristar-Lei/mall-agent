@@ -1,4 +1,5 @@
 from types import SimpleNamespace
+from typing import Any
 
 from agents import (
     OpenAIChatCompletionsModel,
@@ -15,7 +16,93 @@ from app.main import app, settings as runtime_settings
 from app.tools import ShoppingContext
 
 
-def test_health_reports_agent_runtime():
+class MemoryCache:
+    def __init__(self) -> None:
+        self.values: dict[str, str] = {}
+        self.ttl_by_key: dict[str, int | None] = {}
+
+    async def get_text(self, key: str) -> str | None:
+        return self.values.get(key)
+
+    async def set_text(
+        self,
+        key: str,
+        value: str,
+        *,
+        ttl_seconds: int | None = None,
+    ) -> None:
+        self.values[key] = value
+        self.ttl_by_key[key] = ttl_seconds
+
+    async def delete(self, key: str) -> None:
+        self.values.pop(key, None)
+
+    async def close(self) -> None:
+        return None
+
+
+class MemoryArchive:
+    def __init__(self) -> None:
+        self.items: dict[str, list[dict[str, Any]]] = {}
+        self.metadata: dict[str, list[dict[str, Any]]] = {}
+        self.revisions: dict[str, int] = {}
+
+    async def ensure_schema(self) -> None:
+        return None
+
+    async def append_items(
+        self,
+        conversation_id: str,
+        items: list[dict[str, Any]],
+        *,
+        metadata: dict[str, Any],
+    ) -> int:
+        self.items.setdefault(conversation_id, []).extend(items)
+        self.metadata.setdefault(conversation_id, []).append(dict(metadata))
+        self.revisions[conversation_id] = (
+            self.revisions.get(conversation_id, 0) + 1
+        )
+        return self.revisions[conversation_id]
+
+    async def get_revision(self, conversation_id: str) -> int:
+        return self.revisions.get(conversation_id, 0)
+
+    async def load_items(self, conversation_id: str) -> list[dict[str, Any]]:
+        return list(self.items.get(conversation_id, []))
+
+    async def pop_item(self, conversation_id: str) -> dict[str, Any] | None:
+        values = self.items.get(conversation_id, [])
+        return values.pop() if values else None
+
+    async def delete_conversation(self, conversation_id: str) -> None:
+        self.items.pop(conversation_id, None)
+        self.metadata.pop(conversation_id, None)
+        self.revisions.pop(conversation_id, None)
+
+    async def close(self) -> None:
+        return None
+
+
+def install_memory_storage(main_module, monkeypatch):
+    cache = MemoryCache()
+    archive = MemoryArchive()
+    monkeypatch.setattr(
+        main_module,
+        "build_session_cache",
+        lambda _settings: cache,
+    )
+    monkeypatch.setattr(
+        main_module,
+        "build_session_archive",
+        lambda _settings: archive,
+    )
+    return cache, archive
+
+
+def test_health_reports_agent_runtime(monkeypatch):
+    import app.main as main_module
+
+    install_memory_storage(main_module, monkeypatch)
     with TestClient(app) as client:
         response = client.get("/health")
 
@@ -38,8 +125,10 @@ model:
   name: custom-chat
   base_url: https://example.test
   api_key: test-secret-from-yaml
-runtime:
-  history_db_path: ":memory:"
+session_cache:
+  redis_url: redis://127.0.0.1:6379/0
+session_archive:
+  mongodb_url: mongodb://127.0.0.1:27017
 """.strip(),
         encoding="utf-8",
     )
@@ -89,6 +178,7 @@ def test_llm_http_model_is_built_in_api_adapter():
 def test_chat_is_unavailable_without_model_key(monkeypatch):
     import app.main as main_module
 
+    install_memory_storage(main_module, monkeypatch)
     monkeypatch.setattr(main_module.settings.model, "api_key", None)
     with TestClient(app) as client:
         response = client.post("/v1/chat", json={"message": "帮我挑一台笔记本"})
@@ -110,7 +200,7 @@ def test_chat_reuses_conversation_history(monkeypatch):
     monkeypatch.setattr(main_module.settings.model, "api_key", "test-key")
     monkeypatch.setattr(main_module.settings.model, "base_url", "https://example.test")
     monkeypatch.setattr(main_module.settings.model, "name", "test-model")
-    monkeypatch.setattr(main_module.settings.runtime, "history_db_path", ":memory:")
+    install_memory_storage(main_module, monkeypatch)
 
     async def fake_run(
         starting_agent,
@@ -171,7 +261,7 @@ def test_chat_stream_emits_sse_deltas_before_done(monkeypatch):
     monkeypatch.setattr(main_module.settings.model, "api_key", "test-key")
     monkeypatch.setattr(main_module.settings.model, "base_url", "https://example.test")
     monkeypatch.setattr(main_module.settings.model, "name", "test-model")
-    monkeypatch.setattr(main_module.settings.runtime, "history_db_path", ":memory:")
+    install_memory_storage(main_module, monkeypatch)
 
     raw = (
         "<analysis>我会重点比较性能。</analysis>"
@@ -299,17 +389,79 @@ def test_chat_stream_emits_sse_deltas_before_done(monkeypatch):
     assert events[-1][1]["tool_calls"] == ["search_products"]
 
 
-def test_welcome_endpoint_generates_model_greeting(monkeypatch):
+def test_delete_conversation_removes_archive_and_cache(monkeypatch):
     import app.main as main_module
     from app import agent_loop as agent_loop_module
 
     monkeypatch.setattr(main_module.settings.model, "api_key", "test-key")
     monkeypatch.setattr(main_module.settings.model, "base_url", "https://example.test")
     monkeypatch.setattr(main_module.settings.model, "name", "test-model")
+    cache, archive = install_memory_storage(main_module, monkeypatch)
+    conversation_id = "test-delete-session"
+
+    async def fake_run(
+        starting_agent,
+        input,
+        *,
+        context,
+        session,
+        run_config,
+        max_turns,
+    ):
+        del starting_agent, context, run_config, max_turns
+        await session.add_items(
+            [
+                {"role": "user", "content": input},
+                {"role": "assistant", "content": "可删除回复"},
+            ]
+        )
+        return SimpleNamespace(final_output="可删除回复")
+
+    monkeypatch.setattr(
+        agent_loop_module.Runner,
+        "run",
+        staticmethod(fake_run),
+    )
+
+    with TestClient(app) as client:
+        chat_response = client.post(
+            "/v1/chat",
+            json={
+                "message": "创建一条待删除会话",
+                "conversation_id": conversation_id,
+            },
+        )
+        delete_response = client.delete(
+            f"/v1/conversations/{conversation_id}"
+        )
+
+    assert chat_response.status_code == 200
+    assert conversation_id not in archive.items
+    assert all(
+        not key.endswith(f":session:{conversation_id}")
+        for key in cache.values
+    )
+    assert delete_response.status_code == 204
+    assert delete_response.content == b""
+
+
+def test_welcome_endpoint_generates_model_greeting(monkeypatch):
+    import json
+
+    import app.main as main_module
+    from app import agent_loop as agent_loop_module
+
+    monkeypatch.setattr(main_module.settings.model, "api_key", "test-key")
+    monkeypatch.setattr(main_module.settings.model, "base_url", "https://example.test")
+    monkeypatch.setattr(main_module.settings.model, "name", "test-model")
+    cache, _archive = install_memory_storage(main_module, monkeypatch)
 
     captured = {}
+    call_count = 0
 
     async def fake_run(starting_agent, input, *, run_config, max_turns):
+        nonlocal call_count
+        call_count += 1
         captured["agent"] = starting_agent.name
         captured["prompt"] = input
         captured["max_turns"] = max_turns
@@ -322,13 +474,115 @@ def test_welcome_endpoint_generates_model_greeting(monkeypatch):
             "/v1/welcome",
             json={"variation": "variation-12345678", "conversation_id": "welcome-test"},
         )
+        cached_response = client.post(
+            "/v1/welcome",
+            json={"variation": "variation-12345678", "conversation_id": "welcome-test"},
+        )
 
     assert response.status_code == 200
     assert response.json()["greeting"] == "嗨，我是恩静。今天想从哪个需求开始聊？"
+    assert response.json()["cold_start_questions"] == [
+        "帮我挑一台适合写代码的笔记本",
+        "预算 8000 元，偶尔玩 3A 游戏，怎么选？",
+    ]
     assert response.json()["agent"] == runtime_settings.agent.name
     assert captured["agent"] == "恩静 · 开场白"
     assert captured["max_turns"] == 1
-    assert "variation-12345678" in captured["prompt"]
+    assert cached_response.status_code == 200
+    assert cached_response.json() == response.json()
+    assert call_count == 1
+    assert cache.ttl_by_key
+    assert all(
+        ttl == main_module.settings.session_cache.welcome_ttl_seconds
+        for ttl in cache.ttl_by_key.values()
+    )
+    cached_payload = json.loads(next(iter(cache.values.values())))
+    assert cached_payload["cold_start_questions"] == response.json()[
+        "cold_start_questions"
+    ]
+    assert "切入角度" in captured["prompt"]
+    assert "variation-12345678" not in captured["prompt"]
+
+
+def test_welcome_retries_empty_model_response_with_larger_budget(monkeypatch):
+    import app.main as main_module
+    from app import agent_loop as agent_loop_module
+    from agents.exceptions import ModelBehaviorError
+
+    monkeypatch.setattr(main_module.settings.model, "api_key", "test-key")
+    monkeypatch.setattr(main_module.settings.model, "base_url", "https://example.test")
+    monkeypatch.setattr(main_module.settings.model, "name", "test-model")
+    install_memory_storage(main_module, monkeypatch)
+
+    calls = []
+
+    async def fake_run(starting_agent, input, *, run_config, max_turns):
+        del starting_agent, input, max_turns
+        settings = run_config.model_settings
+        calls.append((settings.max_tokens, settings.temperature))
+        if len(calls) == 1:
+            raise ModelBehaviorError(
+                "finish_reason='length' but produced no assistant text"
+            )
+        return SimpleNamespace(final_output="你好，我是恩静。想先聊预算还是用途？")
+
+    monkeypatch.setattr(agent_loop_module.Runner, "run", staticmethod(fake_run))
+
+    with TestClient(app) as client:
+        response = client.post(
+            "/v1/welcome",
+            json={
+                "variation": "variation-retry-12345678",
+                "conversation_id": "welcome-retry-test",
+            },
+        )
+
+    assert response.status_code == 200
+    assert response.json()["greeting"] == "你好，我是恩静。想先聊预算还是用途？"
+    assert len(response.json()["cold_start_questions"]) == 2
+    assert len(calls) == 2
+    assert all(512 <= max_tokens <= 1024 for max_tokens, _ in calls)
+    assert calls[0][1] == 0.95
+    assert calls[1][1] == 0.4
+
+
+def test_welcome_uses_positive_fallback_after_model_failures(monkeypatch):
+    import app.main as main_module
+    from app import agent_loop as agent_loop_module
+    from agents.exceptions import ModelBehaviorError
+
+    monkeypatch.setattr(main_module.settings.model, "api_key", "test-key")
+    monkeypatch.setattr(main_module.settings.model, "base_url", "https://example.test")
+    monkeypatch.setattr(main_module.settings.model, "name", "test-model")
+    install_memory_storage(main_module, monkeypatch)
+
+    calls = 0
+
+    async def fake_run(starting_agent, input, *, run_config, max_turns):
+        nonlocal calls
+        del starting_agent, input, run_config, max_turns
+        calls += 1
+        raise ModelBehaviorError(
+            "finish_reason='length' but produced no assistant text"
+        )
+
+    monkeypatch.setattr(agent_loop_module.Runner, "run", staticmethod(fake_run))
+
+    with TestClient(app) as client:
+        response = client.post(
+            "/v1/welcome",
+            json={
+                "variation": "variation-fallback-12345678",
+                "conversation_id": "welcome-fallback-test",
+            },
+        )
+
+    assert response.status_code == 200
+    assert "恩静" in response.json()["greeting"]
+    assert "失败" not in response.json()["greeting"]
+    assert "没有生成成功" not in response.json()["greeting"]
+    assert len(response.json()["cold_start_questions"]) == 2
+    assert calls == 2
 
 
 def test_recommended_products_are_not_capped_at_three():

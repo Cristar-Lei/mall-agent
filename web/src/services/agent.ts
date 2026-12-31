@@ -53,6 +53,7 @@ export type AgentStreamEvent =
 
 export type WelcomeResponse = {
   greeting: string;
+  cold_start_questions: string[];
   agent: string;
   provider: string;
   model: string;
@@ -361,9 +362,38 @@ export async function generateWelcome(
     !body ||
     typeof body !== "object" ||
     !("greeting" in body) ||
-    typeof (body as { greeting?: unknown }).greeting !== "string"
+    typeof (body as { greeting?: unknown }).greeting !== "string" ||
+    !("cold_start_questions" in body) ||
+    !Array.isArray((body as { cold_start_questions?: unknown }).cold_start_questions) ||
+    !(body as { cold_start_questions: unknown[] }).cold_start_questions.every(
+      (question) => typeof question === "string",
+    )
   ) {
     throw new AgentRequestError("开场白服务返回了无法识别的数据。", response.status);
   }
   return body as WelcomeResponse;
+}
+
+export async function deleteAgentConversation(
+  conversationId: string,
+): Promise<void> {
+  let response: Response;
+  try {
+    response = await fetch(
+      `/api/agent/v1/conversations/${encodeURIComponent(conversationId)}`,
+      {
+        method: "DELETE",
+        headers: { Accept: "application/json" },
+        keepalive: true,
+      },
+    );
+  } catch {
+    throw new AgentRequestError("无法连接会话服务，暂未删除服务端记录。", 0);
+  }
+  if (!response.ok) {
+    throw new AgentRequestError(
+      "服务端会话暂时无法删除，请稍后重试。",
+      response.status,
+    );
+  }
 }

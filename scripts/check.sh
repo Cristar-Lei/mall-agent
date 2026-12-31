@@ -63,7 +63,20 @@ if [[ "$PRODUCT_COUNT" != "9" ]]; then
 fi
 printf '  [OK] %-14s MySQL seed returned %s products\n' mysql-seed "$PRODUCT_COUNT"
 
+if [[ "$(docker exec my-mall-session-cache-1 redis-cli ping 2>/dev/null)" != "PONG" ]]; then
+  echo "Redis session cache did not answer PING." >&2
+  exit 1
+fi
+printf '  [OK] %-14s Redis PING returned PONG\n' session-cache
+
+if ! docker exec my-mall-session-archive-1 mongosh --quiet \
+  --eval "quit(db.hello().isWritablePrimary ? 0 : 1)" >/dev/null 2>&1; then
+  echo "MongoDB session archive is not a writable replica-set primary." >&2
+  exit 1
+fi
+printf '  [OK] %-14s MongoDB writable primary\n' session-archive
+
 echo
-echo "Self-check passed: web, agent-service, mall-service and MySQL are ready."
+echo "Self-check passed: six services and storage dependencies are ready."
 echo "Open: $STATUS_URL"
 

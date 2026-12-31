@@ -23,9 +23,26 @@ model:
 runtime:
   mall_service_url: http://mall-service:8002
   mall_timeout_seconds: 12
-  history_db_path: /data/conversations.sqlite3
   max_history_items: 64
   max_turns: 8
+
+session_cache:
+  # Redis 只保存可重建会话热缓存；用户会话不设 TTL，禁止内存淘汰。
+  redis_url: redis://session-cache:6379/0
+  key_prefix: my-mall:agent
+  timeout_seconds: 2
+  # 开场白及后续系统内容允许过期，默认 24 小时。
+  welcome_ttl_seconds: 86400
+
+session_archive:
+  # MongoDB 是完整 Agent 会话的永久源数据，仅由用户主动删除会话时删除。
+  mongodb_url: mongodb://session-archive:27017
+  database: my_mall_agent
+  timeout_seconds: 5
+  # Compose 使用单节点副本集承载多文档事务；托管 MongoDB 填其实际副本集名。
+  replica_set_name: rs0
+  # 旧 SQLite 会话只读迁移，完成后保留原文件；留空可关闭。
+  legacy_sqlite_path: /legacy-data/conversations.sqlite3
 
 mysql:
   host: mysql
@@ -41,6 +58,8 @@ deployment:
     agent: 8001
     mall: 8002
     mysql: 3306
+    cache: 6379
+    archive: 27017
 
 mall:
   service_name: mall-service

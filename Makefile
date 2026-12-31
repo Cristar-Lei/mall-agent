@@ -25,13 +25,13 @@ help:
 	@echo "  make config       Create config/config.yaml from the example if missing"
 	@echo "  make config-ui    Open the graphical configuration program"
 	@echo "  make start        Build images and start all services with Docker Compose"
-	@echo "  make stop         Stop and remove containers (MySQL data volume is kept)"
+	@echo "  make stop         Stop and remove containers (data volumes are kept)"
 	@echo "  make restart      Restart the deployment"
-	@echo "  make check        Wait for and verify web, agent-service, mall-service and MySQL"
+	@echo "  make check        Verify web, app services, MySQL, Redis and MongoDB"
 	@echo "  make ps           Show container status"
 	@echo "  make logs         Follow service logs"
 	@echo "  make test         Run local tests and the web production build"
-	@echo "  make reset        Remove containers AND the local MySQL data volume"
+	@echo "  make reset        Remove containers AND local MySQL/Redis/MongoDB volumes"
 
 config:
 	@$(CONFIG_SCRIPT)

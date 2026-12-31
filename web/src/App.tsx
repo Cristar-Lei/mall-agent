@@ -9,6 +9,7 @@ import {
 } from "react";
 import {
   AgentRequestError,
+  deleteAgentConversation,
   generateWelcome,
   streamAgentMessage,
   type AgentHistoryMessage,
@@ -410,7 +411,7 @@ function User() {
 type ListPage = "我的收藏" | "我的订单";
 
 const WELCOME_PENDING = "稍等会，恩静马上为您服务";
-const coldStartQuestions = [
+const fallbackColdStartQuestions = [
   "帮我挑一台适合写代码的笔记本",
   "预算 8000 元，偶尔玩 3A 游戏，怎么选？",
 ];
@@ -452,7 +453,12 @@ function loadStoredChats(): Chat[] {
         !(item as Chat).removed &&
         !legacySampleAsks.has((item as Chat).ask),
     );
-    return valid.length ? valid : [createBlankChat()];
+    const restored = valid.map((item) =>
+      !item.ask && item.answer !== WELCOME_PENDING && !item.nextQuestions
+        ? { ...item, nextQuestions: [...fallbackColdStartQuestions] }
+        : item,
+    );
+    return restored.length ? restored : [createBlankChat()];
   } catch {
     return [createBlankChat()];
   }
@@ -496,7 +502,7 @@ function Workspace() {
   const [mobile, setMobile] = useState(window.innerWidth <= 800);
   const [left, nav] = useState(window.innerWidth > 1080),
     [right, panel] = useState<ChatPage | ListPage | "商品详情" | "订单详情" | "收银台" | null>(
-      window.innerWidth > 800 ? "商品详情" : null,
+      null,
     ),
     [back, setBack] = useState<ListPage | null>(null);
   const currentList =
@@ -532,7 +538,6 @@ function Workspace() {
     : shopping
       ? products
       : [];
-  const bottomQuestions = isFreshConversation ? coldStartQuestions : [];
   function money(i: number) {
     return currency(products[i]?.price || 0);
   }
@@ -676,7 +681,11 @@ function Workspace() {
       setChats((current) =>
         current.map((item, index) =>
           index === chatIndex && item.answer === WELCOME_PENDING
-            ? { ...item, answer: response.greeting }
+            ? {
+                ...item,
+                answer: response.greeting,
+                nextQuestions: response.cold_start_questions,
+              }
             : item,
         ),
       );
@@ -684,11 +693,15 @@ function Workspace() {
       const fallback =
         error instanceof AgentRequestError && error.status === 503
           ? "你好，我是恩静。当前模型还没有完成配置，不过你可以先直接告诉我需求。"
-          : "你好，我是恩静。开场白暂时没有生成成功，但你可以直接开始聊。";
+          : "你好，我是恩静。先告诉我预算和用途吧，我来帮你慢慢挑。";
       setChats((current) =>
         current.map((item, index) =>
           index === chatIndex && item.answer === WELCOME_PENDING
-            ? { ...item, answer: fallback }
+            ? {
+                ...item,
+                answer: fallback,
+                nextQuestions: [...fallbackColdStartQuestions],
+              }
             : item,
         ),
       );
@@ -748,6 +761,14 @@ function Workspace() {
     },
     remove(ids) {
       const removedIds = new Set(ids);
+      const archivedConversationIds = ids
+        .map((index) => conversationIds[index])
+        .filter((conversationId): conversationId is string => Boolean(conversationId));
+      for (const conversationId of archivedConversationIds) {
+        void deleteAgentConversation(conversationId).catch((error: unknown) => {
+          console.error("删除服务端会话失败", error);
+        });
+      }
       const remainingEntries = chats
         .map((item, oldIndex) => ({ item, oldIndex }))
         .filter(({ item, oldIndex }) => !removedIds.has(oldIndex) && !item.removed);
@@ -1396,6 +1417,8 @@ function Workspace() {
                       <div className="answer-bubble result-bubble">
                         <AnswerRenderer content={chat.answer} />
                       </div>
+                      {isFreshConversation &&
+                        nextQuestionBubbles(chat.nextQuestions || [])}
                     {shopping && (
                       <>
                         <button className="tools" onClick={() => expand(!tools)}>
@@ -1426,7 +1449,6 @@ function Workspace() {
                           onInspect={inspect}
                           onFavorite={(productIndex) => void toggleFavorite(productIndex)}
                         />
-                        {nextQuestionBubbles(chat.nextQuestions || [])}
                         <p className="tip">
                           <Sparkles size={17} />
                           <span>
@@ -1509,25 +1531,17 @@ function Workspace() {
               </div>
             </div>
             <div className="wrap bottom">
-              {(compareProducts.length > 1 || bottomQuestions.length > 0) && (
-                <div className={"chips " + (isFreshConversation ? "cold-start" : "")}>
-                  {compareProducts.length > 1 && (
-                    <button
-                      key="compare-products"
-                      onClick={() => {
-                        open("商品对比");
-                      }}
-                    >
-                      <Scale size={15} />
-                      {compareButtonLabel(compareProducts.length)}
-                    </button>
-                  )}
-                  {bottomQuestions.map((question) => (
-                    <button key={question} onClick={() => void send(question)}>
-                      <Sparkles size={15} />
-                      {question}
-                    </button>
-                  ))}
+              {compareProducts.length > 1 && (
+                <div className="chips">
+                  <button
+                    key="compare-products"
+                    onClick={() => {
+                      open("商品对比");
+                    }}
+                  >
+                    <Scale size={15} />
+                    {compareButtonLabel(compareProducts.length)}
+                  </button>
                 </div>
               )}
               <form

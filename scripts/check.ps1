@@ -91,7 +91,19 @@ if ($productCount -ne 9) {
 }
 Write-Host ("  [OK] {0,-14} MySQL seed returned {1} products" -f "mysql-seed", $productCount)
 
+$cachePing = docker exec my-mall-session-cache-1 redis-cli ping 2>$null
+if ($LASTEXITCODE -ne 0 -or "$cachePing".Trim() -ne "PONG") {
+    throw "Redis session cache did not answer PING."
+}
+Write-Host ("  [OK] {0,-14} {1}" -f "session-cache", "Redis PING returned PONG")
+
+$archivePing = docker exec my-mall-session-archive-1 mongosh --quiet --eval "quit(db.hello().isWritablePrimary ? 0 : 1)" 2>$null
+if ($LASTEXITCODE -ne 0) {
+    throw "MongoDB session archive is not a writable replica-set primary."
+}
+Write-Host ("  [OK] {0,-14} {1}" -f "session-archive", "MongoDB writable primary")
+
 Write-Host ""
-Write-Host "Self-check passed: web, agent-service, mall-service and MySQL are ready."
+Write-Host "Self-check passed: six services and storage dependencies are ready."
 Write-Host "Open: $statusUrl"
 

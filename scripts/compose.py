@@ -22,7 +22,12 @@ MYSQL_VOLUME = "my-mall_mysql_data"
 
 def build_environment(config: dict) -> dict[str, str]:
     mysql = config.get("mysql") or {}
-    ports = (config.get("deployment") or {}).get("host_ports") or {}
+    session_archive = config.get("session_archive") or {}
+    ports = dict(
+        (config.get("deployment") or {}).get("host_ports") or {}
+    )
+    ports.setdefault("cache", 6379)
+    ports.setdefault("archive", 27017)
 
     required = {
         "mysql.database": mysql.get("database"),
@@ -33,6 +38,8 @@ def build_environment(config: dict) -> dict[str, str]:
         "deployment.host_ports.agent": ports.get("agent"),
         "deployment.host_ports.mall": ports.get("mall"),
         "deployment.host_ports.mysql": ports.get("mysql"),
+        "deployment.host_ports.cache": ports.get("cache"),
+        "deployment.host_ports.archive": ports.get("archive"),
     }
     missing = [name for name, value in required.items() if value in (None, "")]
     if missing:
@@ -50,6 +57,11 @@ def build_environment(config: dict) -> dict[str, str]:
             "AGENT_SERVICE_PORT": str(ports["agent"]),
             "MALL_SERVICE_PORT": str(ports["mall"]),
             "MYSQL_PORT": str(ports["mysql"]),
+            "SESSION_CACHE_PORT": str(ports["cache"]),
+            "SESSION_ARCHIVE_PORT": str(ports["archive"]),
+            "SESSION_ARCHIVE_DATABASE": str(
+                session_archive.get("database") or "my_mall_agent"
+            ),
         }
     )
     return environment

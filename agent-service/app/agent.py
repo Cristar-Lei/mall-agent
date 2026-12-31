@@ -8,6 +8,9 @@ from .config import Settings
 from .llm import build_chat_model
 from .tools import MallClient, ShoppingContext, build_tools
 
+WELCOME_MIN_MAX_TOKENS = 512
+WELCOME_MAX_MAX_TOKENS = 1024
+
 
 def _load_prompt(prompt_path: Path) -> str:
     if not prompt_path.is_file():
@@ -39,7 +42,15 @@ def build_welcome_agent(settings: Settings) -> Agent[None]:
         model=build_chat_model(settings.model),
         model_settings=ModelSettings(
             temperature=0.95,
-            max_tokens=160,
+            max_tokens=welcome_max_tokens(settings),
         ),
+    )
+
+
+def welcome_max_tokens(settings: Settings) -> int:
+    """Keep short welcome text from exhausting reasoning-model budgets."""
+    return min(
+        max(settings.model.max_tokens, WELCOME_MIN_MAX_TOKENS),
+        WELCOME_MAX_MAX_TOKENS,
     )
 

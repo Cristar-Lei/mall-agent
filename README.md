@@ -4,6 +4,7 @@
 
 - React + Vite 多轮导购工作台（根路径 `/`）与独立 `/status` 系统状态页
 - Python + FastAPI + OpenAI Agents SDK 的通用模型导购 Agent 服务
+- Redis 热缓存与 MongoDB 非关系型会话归档，分别承担低成本恢复和永久留档
 - Python + FastAPI + MySQL 的 mock 商品、收藏和订单业务服务
 - Docker Compose 一键部署、健康检查与跨平台 Make 命令
 
@@ -17,7 +18,9 @@ my-mall/
 │  ├─ app/agent_loop.py  Agent Loop / ReAct 执行
 │  ├─ app/api/           FastAPI 路由控制层（会话流程、历史、响应）
 │  ├─ app/llm/           大模型 HTTP 客户端与模型适配
+│  ├─ app/storage/       Redis 缓存、MongoDB 归档与 Agents SDK 会话适配
 │  ├─ app/tools/         Mall 工具定义与内部业务客户端
+│  ├─ storage/init/      MongoDB 首次初始化与索引迁移
 │  └─ prompts/           Markdown Prompt 文件
 ├─ mall-service/         FastAPI + SQLAlchemy + Uvicorn + MySQL
 │  └─ db/init/           首次启动自动执行的表结构与种子数据
@@ -65,7 +68,7 @@ python configure.py
 make config-ui
 ```
 
-界面把字段分为“快速设置”“Agent Service 高级设置”“Mall Service 与数据库”，每个字段都提供用途、安全注意事项和取值范围说明。数据库用户名、用户密码、root 密码、MySQL 内部端口，以及 Web、Agent API、Mall API、MySQL 的宿主机访问端口都可以在界面中修改。选择 Docker Compose 或本地开发预设会自动填写相关内部地址。
+界面把字段分为“快速设置”“Agent Service 高级设置”“Mall Service 与数据库”，每个字段都提供用途、安全注意事项和取值范围说明。Redis、MongoDB 的地址、数据库名与超时，开场白缓存有效期，MySQL 用户名和密码，以及 Web、Agent API、Mall API、MySQL、Redis、MongoDB 的宿主机访问端口都可以在界面中修改。选择 Docker Compose 或本地开发预设会自动填写相关内部地址。
 
 模型供应商、模型名、Base URL、密钥、温度、最大输出和超时位于 `config/config.yaml` 的 `model` 段。任何提供 OpenAI 兼容 Chat Completions 接口的模型服务都可以使用：
 
@@ -81,11 +84,11 @@ model:
 
 系统 Prompt 不写在 Python 源码中：导购 Agent 由 `agent.instructions_file` 指向 [prompts/shopping_agent.md](agent-service/prompts/shopping_agent.md)，新会话开场白 Agent 由 `agent.welcome_instructions_file` 指向 [prompts/welcome_agent.md](agent-service/prompts/welcome_agent.md)。
 
-FastAPI 路由控制层位于 `agent-service/app/api/`：路由接收前端请求后交给 `ChatController`，由控制器管理会话锁、加载与保存 `SQLiteSession`、调用 `AgentLoop`、整理推荐商品并返回响应。`main.py` 只负责应用启动、依赖装配、CORS 和挂载总路由。
+FastAPI 路由控制层位于 `agent-service/app/api/`：路由接收前端请求后交给 `ChatController`，由控制器管理会话锁、通过 `CachedPersistentSession` 读写会话、调用 `AgentLoop`、整理推荐商品并返回响应。存储适配集中在 `agent-service/app/storage/`：MongoDB 保存不可自动淘汰的永久会话，Redis 保存可重建的会话热缓存和带 TTL 的系统内容。
 
 与大模型的 HTTP 连接独立封装在 `agent-service/app/llm/`：该模块读取 YAML 模型参数，创建 `AsyncOpenAI` 客户端并包装成 Agents SDK 的 `OpenAIChatCompletionsModel`。`agent.py` 不直接创建或配置模型 HTTP 客户端。
 
-真实密钥直接保存到本机 `config/config.yaml`，由服务启动时读取，不通过 `.env` 或启动进程环境加载。不要提交或分享这个实际配置文件。`model.api_key` 为空时，三个服务和 `/status` 仍可正常启动，但 `POST /api/agent/v1/chat` 与 `POST /api/agent/v1/chat/stream` 都会返回 503。
+真实密钥直接保存到本机 `config/config.yaml`，由服务启动时读取，不通过 `.env` 或启动进程环境加载。不要提交或分享这个实际配置文件。`model.api_key` 为空时，六个服务和 `/status` 仍可正常启动，但 `POST /api/agent/v1/chat` 与 `POST /api/agent/v1/chat/stream` 都会返回 503。
 
 ### 2. 启动、自检、停止
 
@@ -118,7 +121,7 @@ make stop
 1. 构建 `web`、`agent-service`、`mall-service` 镜像；
 2. 启动 MySQL 并等待健康；
 3. 按依赖顺序启动三个应用服务；
-4. 等待四个容器通过 Compose healthcheck。
+4. 等待 Web、两个应用服务、MySQL、Redis 和 MongoDB 六个容器通过 Compose healthcheck。
 
 `make check` 会经 Web 入口验证：
 
@@ -128,6 +131,7 @@ make stop
 - 根路径 `/` 的 Figma Make Demo 页面 HTTP 200；
 - `/status` 页面 HTTP 200；
 - MySQL 种子返回 9 个商品，用于验证推荐卡片的横向滚动与多商品对比。
+- `session-cache` 的 Redis `PING` 与 `session-archive` 的 MongoDB 可写主节点状态。
 
 ### 3. 访问
 
@@ -158,7 +162,7 @@ Content-Type: application/json
 }
 ```
 
-Agent Service 使用 OpenAI Agents SDK 的 `SQLiteSession` 保存会话，并通过函数工具查询 Mall Service 的商品和订单。聊天接口以 `text/event-stream` 返回 SSE，前端通过 `fetch` 读取事件流并立即更新当前气泡，不需要等整段回答生成完成。事件协议如下：
+Agent Service 通过实现 OpenAI Agents SDK `Session` 协议的 `CachedPersistentSession` 保存会话：每个批次先写 MongoDB，再更新 Redis；缓存丢失时从 MongoDB 重建。它通过函数工具查询 Mall Service 的商品和订单。聊天接口以 `text/event-stream` 返回 SSE，前端通过 `fetch` 读取事件流并立即更新当前气泡，不需要等整段回答生成完成。事件协议如下：
 
 | SSE 事件 | 数据 | 前端行为 |
 | --- | --- | --- |
@@ -174,7 +178,9 @@ Agent Service 使用 OpenAI Agents SDK 的 `SQLiteSession` 保存会话，并通
 
 带标签的模型输出会在流式解析后分别进入分析或结果通道；模型未遵守标签格式时，正文会直接作为结果流式展示。`history` 字段仅用于首次接入一个尚无服务端记录的旧会话或恢复本地历史。原 `POST /api/agent/v1/chat` 聚合 JSON 接口继续保留，供兼容调用方使用。
 
-会话 SQLite 文件位于命名卷 `agent_data`，与 MySQL 数据卷分离。重启容器不会丢失会话；`make reset` 会同时删除 `mysql_data` 和 `agent_data`。
+用户会话在 `agent_data` 命名卷中的 Redis 里保持热缓存且不设置 TTL，Redis 固定使用 `noeviction`，同时开启 AOF 与 RDB；完整会话永久保存在 `agent_sessions` 命名卷中的 MongoDB。Redis 丢失或过期缓存可由 MongoDB 重建，不消耗模型 Token。模型生成的六类开场白与 2 条冷启动问题一起按模型、Prompt 和切入角度缓存，默认 24 小时后过期并按需重算；系统内容的通用缓存也提供同样的 TTL 能力。开场白使用独立 Token 预算，模型偶发返回空正文时重试一次，仍失败则使用本地正向开场白。冷启动问题直接显示在开场白之后，底部栏只保留固定引导按钮“对比下”。
+
+用户永久删除会话时，前端调用 `DELETE /api/agent/v1/conversations/{conversation_id}`，服务先删除 MongoDB 归档，再清理 Redis 缓存。除该显式删除外，用户会话不设置自动过期。`make reset` 会删除本地 MySQL、Redis 和 MongoDB 三个数据卷，是破坏性操作。
 
 ## Make 命令
 
@@ -231,7 +237,7 @@ make install
 
 - Node.js 22+
 - Python 3.11+
-- MySQL 8.4（或 `docker compose up -d mysql`）
+- MySQL 8.4、Redis 7.4、MongoDB 8.0（或通过 `python scripts/compose.py up -d mysql session-cache session-archive` 启动依赖）
 
 本地安装后，三个服务分别在独立终端启动。
 
@@ -284,12 +290,14 @@ make test
 [config/config.yaml](config/config.yaml) 是 Agent Service 与 Mall Service 的统一启动配置，包含：
 
 - `service` / `agent` / `model` / `runtime`：Agent Service；
+- `session_cache`：Redis 地址、键前缀、连接超时和开场白 TTL；
+- `session_archive`：MongoDB 地址、数据库名、连接超时、副本集名称和旧 SQLite 迁移路径；
 - `mysql`：MySQL 主机、内部端口、数据库名、应用用户、用户密码、root 密码；
-- `deployment.host_ports`：Web、Agent API、Mall API、MySQL 的宿主机访问端口；
+- `deployment.host_ports`：Web、Agent API、Mall API、MySQL、Redis、MongoDB 的宿主机访问端口；
 - `mall`：Mall Service、CORS 与日志环境；
 - Prompt 路径、模型参数、会话上限和工具超时。
 
-Compose 会把 `config/config.yaml` 只读挂载到容器 `/config/config.yaml`。Agent 与 Mall Service 的模型密钥、数据库连接、接口地址、会话文件位置全部直接从该 YAML 读取。
+Compose 会把 `config/config.yaml` 只读挂载到容器 `/config/config.yaml`。Agent 与 Mall Service 的模型密钥、数据库连接、接口地址、缓存和归档位置全部直接从该 YAML 读取。
 
 由于 Docker Compose 本身不能解析任意 YAML 结构，`scripts/compose.py` 会在启动 Docker 前读取同一份配置，把 MySQL 初始化密码和宿主机端口交给 Compose。它不会创建 `.env`，也不会让应用服务从进程环境读取模型密钥或业务配置。`make start` 会在 `config/config.yaml` 不存在时自动从示例复制。
 
@@ -321,7 +329,8 @@ make check
 - `agent_loop.py` 的流式路径通过 Agents SDK 的 `Runner.run_streamed` 执行 Reason → Act → Observe 循环，并逐块转发文本与工具事件；兼容聚合接口仍使用 `Runner.run`。每轮工具结果会回到模型，直到生成最终回答或达到 `runtime.max_turns`。
 - 通用模型兼容性基于 OpenAI Agents SDK 的 `OpenAIChatCompletionsModel`；实际回答质量仍取决于所选模型、接口兼容性与网络。
 - Mall Service 仍是 mock，不含真实登录、库存并发、支付安全与物流履约。
-- 会话历史由 Agent Service 的 SQLite 卷保存，尚未加入用户鉴权、会话清理 API 或跨实例共享存储。
+- 会话永久留档与热缓存已分离，并支持用户显式删除；后台查看仍通过 MongoDB 查询，尚未提供带管理员鉴权的查看界面。多实例部署还需要分布式会话锁、存储账号鉴权、TLS 与备份策略。
+- 旧版 `conversations.sqlite3` 会按会话幂等迁移到 MongoDB，原文件保持不变。旧库没有用户身份字段，因此迁移记录的 `customer_id` 固定为 `0`，后台可据此识别为历史未归属会话。
 - `/status` 是独立的系统状态入口，与 Demo 使用不同 HTML 入口和样式，避免 Tailwind/全局样式互相污染。
 - 生产前必须替换默认密码、限制 MySQL 外网暴露、增加 TLS、鉴权、备份和可观测性。
 

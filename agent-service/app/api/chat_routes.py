@@ -2,7 +2,7 @@ import json
 from collections.abc import AsyncIterator
 from typing import Any
 
-from fastapi import APIRouter, Request
+from fastapi import APIRouter, Path, Request, Response, status
 from fastapi.responses import StreamingResponse
 
 from ..schemas import (
@@ -53,3 +53,21 @@ async def chat_stream(
 async def welcome(payload: WelcomeRequest, request: Request) -> WelcomeResponse:
     controller = request.app.state.chat_controller
     return await controller.generate_welcome(payload)
+
+
+@router.delete(
+    "/conversations/{conversation_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+)
+async def delete_conversation(
+    request: Request,
+    conversation_id: str = Path(
+        min_length=8,
+        max_length=80,
+        pattern=r"^[A-Za-z0-9_-]+$",
+    ),
+) -> Response:
+    """Explicitly delete user data from the archive and hot cache."""
+    controller = request.app.state.chat_controller
+    await controller.delete_conversation(conversation_id)
+    return Response(status_code=status.HTTP_204_NO_CONTENT)

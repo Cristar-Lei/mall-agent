@@ -1,18 +1,22 @@
 from __future__ import annotations
 
 import json
+import logging
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
 
 from agents import (
     Agent,
+    ModelSettings,
     RawResponsesStreamEvent,
     RunConfig,
     RunItemStreamEvent,
     Runner,
-    SQLiteSession,
+    Session,
 )
+from agents.exceptions import ModelBehaviorError
 
+from .agent import welcome_max_tokens
 from .config import Settings
 from .step_summary import (
     StepLabels,
@@ -20,6 +24,8 @@ from .step_summary import (
     summarize_tool_step,
 )
 from .tools import ShoppingContext
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -76,13 +82,14 @@ class AgentLoop:
 
     def __init__(self, settings: Settings) -> None:
         self._max_turns = settings.runtime.max_turns
+        self._welcome_max_tokens = welcome_max_tokens(settings)
 
     async def run(
         self,
         *,
         agent: Agent[ShoppingContext],
         message: str,
-        session: SQLiteSession,
+        session: Session,
         customer_id: int,
     ) -> AgentLoopResult:
         context = ShoppingContext(customer_id=customer_id)
@@ -110,7 +117,7 @@ class AgentLoop:
         *,
         agent: Agent[ShoppingContext],
         message: str,
-        session: SQLiteSession,
+        session: Session,
         customer_id: int,
     ) -> AsyncIterator[AgentStreamEvent]:
         context = ShoppingContext(customer_id=customer_id)
@@ -325,10 +332,34 @@ class AgentLoop:
         return isinstance(payload, dict) and bool(payload.get("error"))
 
     async def run_welcome(self, *, agent: Agent[None], prompt: str) -> str:
-        result = await Runner.run(
-            agent,
-            prompt,
-            run_config=RunConfig(tracing_disabled=True),
-            max_turns=1,
+        run_config = RunConfig(
+            tracing_disabled=True,
+            model_settings=ModelSettings(
+                temperature=0.95,
+                max_tokens=self._welcome_max_tokens,
+            ),
         )
+        try:
+            result = await Runner.run(
+                agent,
+                prompt,
+                run_config=run_config,
+                max_turns=1,
+            )
+        except ModelBehaviorError:
+            logger.warning(
+                "Welcome model returned an invalid or empty response; retrying once"
+            )
+            result = await Runner.run(
+                agent,
+                prompt,
+                run_config=RunConfig(
+                    tracing_disabled=True,
+                    model_settings=ModelSettings(
+                        temperature=0.4,
+                        max_tokens=self._welcome_max_tokens,
+                    ),
+                ),
+                max_turns=1,
+            )
         return str(result.final_output or "").strip()

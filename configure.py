@@ -34,12 +34,16 @@ DANGER = "#a64032"
 
 DOCKER_VALUES = {
     "runtime.mall_service_url": "http://mall-service:8002",
-    "runtime.history_db_path": "/data/conversations.sqlite3",
+    "session_cache.redis_url": "redis://session-cache:6379/0",
+    "session_archive.mongodb_url": "mongodb://session-archive:27017",
+    "session_archive.legacy_sqlite_path": "/legacy-data/conversations.sqlite3",
     "mysql.host": "mysql",
 }
 LOCAL_VALUES = {
     "runtime.mall_service_url": "http://127.0.0.1:8002",
-    "runtime.history_db_path": "data/conversations.sqlite3",
+    "session_cache.redis_url": "redis://127.0.0.1:6379/0",
+    "session_archive.mongodb_url": "mongodb://127.0.0.1:27017",
+    "session_archive.legacy_sqlite_path": "data/conversations.sqlite3",
     "mysql.host": "127.0.0.1",
 }
 PRESET_DOCKER = "Docker Compose（推荐）"
@@ -172,12 +176,6 @@ AGENT_FIELDS = (
         kind="float",
     ),
     FieldSpec(
-        "runtime.history_db_path",
-        "会话历史文件位置",
-        "Agent 保存多轮对话历史的 SQLite 文件。Docker 默认 /data/conversations.sqlite3，"
-        "并持久化到 agent_data 卷；本机直接运行时可使用 data/conversations.sqlite3。",
-    ),
-    FieldSpec(
         "runtime.max_history_items",
         "历史上下文条数上限",
         "每次请求最多把最近多少条历史交给模型。数值越大，记忆越长，但消耗更多 Token。"
@@ -190,6 +188,67 @@ AGENT_FIELDS = (
         "一次用户请求里，Agent 最多执行多少轮“思考、调用工具、观察结果”。"
         "8 能处理常见多步查询，同时避免无限循环；允许范围 1 到 30。",
         kind="int",
+    ),
+    FieldSpec(
+        "session_cache.redis_url",
+        "会话缓存 Redis 地址",
+        "Redis 是会话热缓存，数据丢失后可以从 MongoDB 重建。Docker 使用 "
+        "redis://session-cache:6379/0；本机直接连接容器时使用 "
+        "redis://127.0.0.1:6379/0。用户会话不设置过期时间。",
+    ),
+    FieldSpec(
+        "session_cache.key_prefix",
+        "缓存键前缀",
+        "用于隔离不同环境或应用的 Redis 键。只使用英文字母、数字、冒号、"
+        "下划线和短横线，默认 my-mall:agent。",
+    ),
+    FieldSpec(
+        "session_cache.timeout_seconds",
+        "缓存连接超时（秒）",
+        "Redis 读写最多等待多少秒。Redis 超时会自动回退到 MongoDB，"
+        "不会丢失用户的永久会话。推荐 2 秒。",
+        kind="float",
+    ),
+    FieldSpec(
+        "session_cache.welcome_ttl_seconds",
+        "开场白缓存有效期（秒）",
+        "缓存命中时直接复用已生成的开场白，避免重复消耗模型 Token。"
+        "到期后自动从 Redis 删除并在下次请求时重新生成；用户会话不受此设置影响。"
+        "默认 86400 秒，即 24 小时。",
+        kind="int",
+    ),
+    FieldSpec(
+        "session_archive.mongodb_url",
+        "会话永久存储 MongoDB 地址",
+        "MongoDB 保存完整 Agent 会话，是后台查看与恢复缓存的源数据。"
+        "Docker 使用 mongodb://session-archive:27017；本机直接连接容器时使用 "
+        "mongodb://127.0.0.1:27017。",
+    ),
+    FieldSpec(
+        "session_archive.database",
+        "会话数据库名称",
+        "MongoDB 中保存 Agent 会话的数据库名称，默认 my_mall_agent。"
+        "只能使用英文字母、数字和下划线；修改后新数据会使用新数据库。",
+    ),
+    FieldSpec(
+        "session_archive.timeout_seconds",
+        "永久存储超时（秒）",
+        "MongoDB 连接或写入最多等待多少秒。超时后聊天会明确失败，"
+        "不会在未保存永久记录的情况下继续模型调用。推荐 5 秒。",
+        kind="float",
+    ),
+    FieldSpec(
+        "session_archive.replica_set_name",
+        "MongoDB 副本集名称",
+        "多文档事务要求 MongoDB 以副本集运行。Docker Compose 的单节点副本集名为 rs0；"
+        "使用托管 MongoDB 时填写服务商给出的实际副本集名称，不能留空。",
+    ),
+    FieldSpec(
+        "session_archive.legacy_sqlite_path",
+        "旧 SQLite 会话文件位置",
+        "启动时从这个只读文件把旧版 conversations.sqlite3 中的会话幂等迁移到 MongoDB。"
+        "Compose 使用 /legacy-data/conversations.sqlite3；本地直接运行使用 "
+        "data/conversations.sqlite3。迁移不会删除原文件，留空可关闭迁移。",
     ),
 )
 
@@ -259,6 +318,20 @@ MALL_FIELDS = (
         "MySQL 宿主机访问端口",
         "MySQL 对宿主机开放的调试端口，默认 3306。Mall 在 Docker 内仍使用 mysql.port 连接，"
         "因此把这里改成 3307 不影响容器内部通信。",
+        kind="int",
+    ),
+    FieldSpec(
+        "deployment.host_ports.cache",
+        "Redis 宿主机访问端口",
+        "仅映射到本机回环地址的 Redis 调试端口，默认 6379。"
+        "本地直接运行 Agent Service 时通过它访问 session-cache 容器。",
+        kind="int",
+    ),
+    FieldSpec(
+        "deployment.host_ports.archive",
+        "MongoDB 宿主机访问端口",
+        "仅映射到本机回环地址的 MongoDB 调试端口，默认 27017。"
+        "本地直接运行 Agent Service 时通过它访问 session-archive 容器。",
         kind="int",
     ),
     FieldSpec(
@@ -332,7 +405,11 @@ def validate_config(config: dict[str, Any]) -> list[str]:
         "agent.welcome_instructions_file",
         "model.provider",
         "runtime.mall_service_url",
-        "runtime.history_db_path",
+        "session_cache.redis_url",
+        "session_cache.key_prefix",
+        "session_archive.mongodb_url",
+        "session_archive.database",
+        "session_archive.replica_set_name",
         "mysql.host",
         "mysql.database",
         "mysql.user",
@@ -349,9 +426,30 @@ def validate_config(config: dict[str, Any]) -> list[str]:
         if value and not value.startswith(("http://", "https://")):
             errors.append(f"{path} 必须以 http:// 或 https:// 开头")
 
+    for path, schemes in (
+        ("session_cache.redis_url", ("redis://", "rediss://")),
+        (
+            "session_archive.mongodb_url",
+            ("mongodb://", "mongodb+srv://"),
+        ),
+    ):
+        value = str(get_value(config, path, "")).strip()
+        if value and not value.startswith(schemes):
+            errors.append(
+                f"{path} 必须以 {' 或 '.join(schemes)} 开头"
+            )
+
+    cache_prefix = str(
+        get_value(config, "session_cache.key_prefix", "")
+    ).strip()
+    if cache_prefix and not re.fullmatch(r"[A-Za-z0-9:_-]+", cache_prefix):
+        errors.append("缓存键前缀包含不支持的字符")
+
     for path, label in (
         ("mysql.database", "数据库名称"),
         ("mysql.user", "数据库用户名"),
+        ("session_archive.database", "会话数据库名称"),
+        ("session_archive.replica_set_name", "MongoDB 副本集名称"),
     ):
         value = str(get_value(config, path, "")).strip()
         if value and not re.fullmatch(r"[A-Za-z0-9_]+", value):
@@ -376,6 +474,14 @@ def validate_config(config: dict[str, Any]) -> list[str]:
         ("runtime.mall_timeout_seconds", 1, 120, "Mall Service 超时"),
         ("runtime.max_history_items", 4, 500, "历史上下文条数上限"),
         ("runtime.max_turns", 1, 30, "单次 ReAct 最大轮数"),
+        ("session_cache.timeout_seconds", 0.1, 30, "缓存连接超时"),
+        (
+            "session_cache.welcome_ttl_seconds",
+            600,
+            2592000,
+            "开场白缓存有效期",
+        ),
+        ("session_archive.timeout_seconds", 0.1, 30, "永久存储超时"),
     )
     for path, minimum, maximum, label in numeric_rules:
         try:
@@ -391,6 +497,8 @@ def validate_config(config: dict[str, Any]) -> list[str]:
         ("deployment.host_ports.agent", "Agent API 宿主机端口"),
         ("deployment.host_ports.mall", "Mall API 宿主机端口"),
         ("deployment.host_ports.mysql", "MySQL 宿主机访问端口"),
+        ("deployment.host_ports.cache", "Redis 宿主机访问端口"),
+        ("deployment.host_ports.archive", "MongoDB 宿主机访问端口"),
     )
     for path, label in port_rules:
         try:

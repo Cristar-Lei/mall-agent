@@ -114,11 +114,70 @@ MySQL 官方镜像只会在 **空数据卷首次初始化** 时执行 `docker-en
 - 查看表和种子数据：`make start` 后访问 `/api/mall/v1/products`。
 - 重建本地空库：`make reset` 会删除 `mysql_data` 卷，属于破坏性操作，仅在明确需要清空本地 mock 数据时使用。
 - 结构变更方式：新增 `003_xxx.sql` 等迁移并按顺序执行；不要依赖修改已应用过的 `001_schema.sql` 自动升级旧数据卷。
-- Agent 多轮对话不存入 Mall Service 的 MySQL；Agent Service 使用 OpenAI Agents SDK 的 `SQLiteSession`，在独立的 `agent_data` 卷中保存会话。该数据属于 Agent 领域，避免跨服务写同一业务表。SQLite 会话由 SDK 管理，不是业务表结构迁移；MySQL 的会话与业务模型仍保持当前 3NF 设计。
+- Agent 多轮对话不存入 Mall Service 的 MySQL。Agent 领域使用 Redis 热缓存与 MongoDB 永久会话归档，迁移脚本位于 `agent-service/storage/init/001_agent_sessions.js`。MySQL 的会话与业务模型仍保持当前 3NF 设计。
 
-## 8. 已知边界
+## 8. Agent 会话归档与缓存
+
+### 存储职责
+
+- **MongoDB `my_mall_agent`** 是永久源数据，保存后台查看、恢复上下文所需的完整 Agents SDK 会话条目。Compose 使用 `rs0` 单节点副本集；追加、`pop` 和删除都在多文档事务中提交元数据与条目，避免计数、修订号与实际消息不一致。事务提交成功后才更新 Redis。
+- **Redis** 是低延迟热缓存。用户会话不设置 TTL，Redis 固定 `maxmemory-policy noeviction`，因此不会因缓存容量压力自动淘汰；Redis 配置 AOF `appendfsync everysec` 和 RDB 快照。即使 Redis 数据丢失或需要扩容，也能从 MongoDB 重建用户上下文。
+- **开场白与其他系统内容**只保存在 Redis，按 `session_cache.welcome_ttl_seconds` 设置 TTL。它们不是用户数据，过期后按需重新调用模型，不写入永久会话归档。
+
+### MongoDB 集合
+
+`conversations` 每个会话一条元数据文档：
+
+| 字段 | 类型 | 含义 |
+| --- | --- | --- |
+| `_id` | string | 会话 ID，也是 Agents SDK 的 `session_id` |
+| `customer_id` | int | 用户编号，供后台按用户查看 |
+| `agent` / `provider` / `model` | string | 产生会话的 Agent 与模型配置 |
+| `status` | `"active"` | 会话状态；用户显式删除时直接删除文档，不保留该会话的软删除副本 |
+| `next_seq` | int64 | 下一条会话条目的单调序号，由 `$inc` 原子分配 |
+| `item_count` | int64 | 条目数量，便于后台分页和展示 |
+| `revision` | int64 | 每次追加批次递增，便于识别缓存版本与新写入 |
+| `created_at` / `updated_at` | UTC BSON date | 创建与最后写入时间 |
+
+`conversation_items` 为每条 Agents SDK 条目保存一条 JSON 文档，避免单文档数组逼近 16 MB 上限或每次追加都重写整段会话：
+
+| 字段 | 类型 | 含义 |
+| --- | --- | --- |
+| `_id` | string UUID | 条目主键 |
+| `conversation_id` | string | 所属会话，与 `conversations._id` 逻辑关联 |
+| `seq` | int64 | 会话内顺序号，与 `conversation_id` 组成唯一索引 |
+| `item_type` | string | `type` 或 `role` 的快速筛选摘要 |
+| `payload_json` | string | 原始 Agents SDK JSON 对象，保持工具调用、结果与消息结构 |
+| `created_at` | UTC BSON date | 条目写入时间 |
+
+首次初始化脚本创建以下索引：
+
+- `uq_items_conversation_seq(conversation_id, seq)`：唯一约束，并支持按会话顺序恢复完整上下文。
+- `idx_conversations_customer_updated(customer_id, updated_at)`：后台按用户查看最近会话。
+- `idx_conversations_updated(updated_at)`：后台按时间巡检。
+- `idx_items_created(created_at)`：按时间做备份、归档或审计扫描。
+
+MongoDB 首次初始化使用 `$jsonSchema` 校验必填字段、类型、非负计数和状态范围。与应用启动时的索引检查一致；结构演进必须新增 `002_*.js` 迁移，不修改已发布的 `001_agent_sessions.js`。
+
+### Redis 键与生命周期
+
+- `{key_prefix}:session:{conversation_id}`：用户会话热缓存，值为 `{revision, items}` JSON，不设置 TTL。每次读取会用 MongoDB 的轻量修订号校验；若写入后进程中断、缓存缺失或版本不一致，就从 MongoDB 重建完整数组，避免长期提供陈旧上下文。
+- `{key_prefix}:content:welcome:{fingerprint}:{angle_index}`：系统生成的开场白，值为规范化文本，设置开场白 TTL。指纹包含 Agent 名、模型 provider/model 与欢迎 Prompt；模型或 Prompt 改动后自然产生新缓存。
+- 后续系统内容复用 `{key_prefix}:content:{namespace}:...` 约定，而且必须显式传入 TTL；用户会话不得复用该系统内容写入入口。
+
+缓存写入失败不阻断聊天读取 MongoDB，也不把未缓存误报为永久写入成功；MongoDB 写入失败时聊天请求直接失败，避免产生后台不可见的会话。
+
+### 删除规则
+
+- 普通读取、模型调用、Redis 重启、缓存缺失和内存压力都不删除用户会话。
+- 只有用户在前端确认“永久删除”后调用 `DELETE /v1/conversations/{conversation_id}`，才删除该会话的 MongoDB 元数据、全部条目和 Redis 热缓存。
+- 开场白和系统内容没有永久归档，由 Redis TTL 到期自动删除。
+- `make reset` 删除本地 `mysql_data`、`agent_data`、`agent_sessions` 三个卷，属于明确的手动开发重置，不是业务自动清理。
+
+## 9. 已知边界
 
 - 这是 mock 业务库，不包含登录密码哈希、收货地址、库存、优惠券和真实支付流水。
 - 订单金额使用应用层 `Decimal` 计算后写入；接入高并发库存后应增加库存预留、幂等键和乐观锁版本列。
 - 当前没有真实商品图片文件；种子图片 URL 为后续前端资源预留路径，不影响健康检查。
+- 旧版本留在 `agent_data` 卷中的 `conversations.sqlite3` 会在 Agent 启动时以只读方式逐会话导入 MongoDB，每个会话使用独立事务，目标会话已存在时跳过。迁移可重复执行，源文件不会被删除或继续写入；旧库没有用户身份字段，导入会话的 `customer_id` 为 `0`。
 

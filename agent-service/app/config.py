@@ -38,9 +38,23 @@ class ModelConfig(BaseModel):
 class RuntimeConfig(BaseModel):
     mall_service_url: str = "http://127.0.0.1:8002"
     mall_timeout_seconds: float = Field(default=12, gt=0, le=120)
-    history_db_path: str = "data/conversations.sqlite3"
     max_history_items: int = Field(default=64, ge=4, le=500)
     max_turns: int = Field(default=8, ge=1, le=30)
+
+
+class SessionCacheConfig(BaseModel):
+    redis_url: str = "redis://session-cache:6379/0"
+    key_prefix: str = "my-mall:agent"
+    timeout_seconds: float = Field(default=2, gt=0, le=30)
+    welcome_ttl_seconds: int = Field(default=86400, ge=600, le=2592000)
+
+
+class SessionArchiveConfig(BaseModel):
+    mongodb_url: str = "mongodb://session-archive:27017"
+    database: str = "my_mall_agent"
+    timeout_seconds: float = Field(default=5, gt=0, le=30)
+    replica_set_name: str = "rs0"
+    legacy_sqlite_path: str = "/legacy-data/conversations.sqlite3"
 
 
 class Settings(BaseModel):
@@ -48,6 +62,10 @@ class Settings(BaseModel):
     agent: AgentIdentityConfig = Field(default_factory=AgentIdentityConfig)
     model: ModelConfig = Field(default_factory=ModelConfig)
     runtime: RuntimeConfig = Field(default_factory=RuntimeConfig)
+    session_cache: SessionCacheConfig = Field(default_factory=SessionCacheConfig)
+    session_archive: SessionArchiveConfig = Field(
+        default_factory=SessionArchiveConfig
+    )
 
     @property
     def cors_origin_list(self) -> list[str]:
@@ -66,17 +84,17 @@ class Settings(BaseModel):
             and self.model.name.strip()
         )
 
-    def resolve_history_db_path(self) -> Path | str:
-        value = self.runtime.history_db_path.strip()
-        if value == ":memory:":
-            return value
+    def resolve_prompt_path(self) -> Path:
+        return self._resolve_markdown(self.agent.instructions_file)
+
+    def resolve_legacy_sqlite_path(self) -> Path | None:
+        value = self.session_archive.legacy_sqlite_path.strip()
+        if not value:
+            return None
         path = Path(value).expanduser()
         if not path.is_absolute():
             path = SERVICE_ROOT / path
-        return path
-
-    def resolve_prompt_path(self) -> Path:
-        return self._resolve_markdown(self.agent.instructions_file)
+        return path.resolve()
 
     def resolve_welcome_prompt_path(self) -> Path:
         return self._resolve_markdown(self.agent.welcome_instructions_file)

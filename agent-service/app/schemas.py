@@ -47,6 +47,7 @@ class WelcomeRequest(BaseModel):
 
 class WelcomeResponse(BaseModel):
     greeting: str
+    cold_start_questions: list[str] = Field(default_factory=list, max_length=3)
     agent: str
     provider: str
     model: str
