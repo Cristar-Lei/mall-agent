@@ -582,7 +582,8 @@ MySQL 官方镜像只在空数据卷首次启动时执行 `/docker-entrypoint-in
   ```
 
   该命令会永久删除本地 MySQL 数据卷。
-- 已进入共享或生产环境时，新增 `003_xxx.sql` 迁移并显式执行，不要修改已应用迁移或删除数据卷。
+- 已进入共享或生产环境时，新增顺序 SQL 迁移并保持可重复执行；`make start/restart` 会通过 `scripts/mysql_migrations.py` 读取 `schema_migrations` 并应用尚未记录的文件。不要修改已应用迁移或删除数据卷。
+- 若迁移失败，先检查 `schema_migrations` 和 `docker compose logs mysql`；不要手工修改版本记录掩盖失败。
 - 检查初始化日志是否成功执行：
 
   ```text

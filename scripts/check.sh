@@ -63,6 +63,13 @@ if [[ "$PRODUCT_COUNT" != "9" ]]; then
 fi
 printf '  [OK] %-14s MySQL seed returned %s products\n' mysql-seed "$PRODUCT_COUNT"
 
+CART_URL="http://127.0.0.1:${WEB_PORT}/api/mall/v1/cart?customer_id=1"
+if ! curl -fsS --max-time 5 "$CART_URL" | tr -d ' ' | grep -q '"customer_id":1'; then
+  echo "Shopping cart storage is not ready: ${CART_URL}." >&2
+  exit 1
+fi
+printf '  [OK] %-14s Cart storage responded\n' cart-storage
+
 if [[ "$(docker exec my-mall-session-cache-1 redis-cli ping 2>/dev/null)" != "PONG" ]]; then
   echo "Redis session cache did not answer PING." >&2
   exit 1

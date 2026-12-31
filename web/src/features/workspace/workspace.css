@@ -1548,7 +1548,7 @@ nav.batch-nav {
   .mobile-tabs {
     grid-area: 2/1;
     display: grid;
-    grid-template-columns: repeat(4, 1fr);
+    grid-template-columns: repeat(5, 1fr);
     background: white;
     border-top: 1px solid var(--line);
     padding: 4px 0;
@@ -1988,6 +1988,64 @@ nav.batch-nav {
   border: 2px solid #f6f8fc;
   border-radius: 999px;
   background: #bcc9df;
+}
+
+nav button .cart-count {
+  margin-left: auto;
+  min-width: 22px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--blue);
+  color: white;
+  font-size: 11px;
+  line-height: 20px;
+  text-align: center;
+}
+
+.cart-quantity {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.cart-quantity button {
+  display: grid;
+  width: 28px;
+  height: 28px;
+  place-items: center;
+  border-radius: 999px;
+  background: #eef3fb;
+  color: #334867;
+}
+
+.cart-quantity button:disabled {
+  opacity: 0.4;
+}
+
+.cart-quantity span {
+  min-width: 20px;
+  text-align: center;
+}
+
+.cart-summary {
+  display: grid;
+  gap: 10px;
+  margin-top: 16px;
+  padding: 16px;
+  border-radius: 16px;
+  background: #f4f7fc;
+  color: #334867;
+}
+
+.cart-summary b {
+  font-size: 18px;
+  color: #17223a;
+}
+
+.product-actions {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
 }
 .product-rail .cards {
   scrollbar-color: #aebfe3 #edf3ff;

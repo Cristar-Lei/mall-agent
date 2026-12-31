@@ -8,6 +8,7 @@ export type AgentHistoryMessage = {
 export type AgentChatRequest = {
   message: string;
   conversation_id: string;
+  turn_id: string;
   customer_id?: number;
   history?: AgentHistoryMessage[];
 };
@@ -22,12 +23,14 @@ export type AgentChatResponse = {
   products: ApiProduct[];
   next_questions: string[];
   tool_calls: string[];
+  turn_id: string;
 };
 
 export type AgentStreamEvent =
   | {
       type: "meta";
       conversation_id: string;
+      turn_id: string;
       agent: string;
       provider: string;
       model: string;
@@ -57,6 +60,44 @@ export type WelcomeResponse = {
   agent: string;
   provider: string;
   model: string;
+};
+
+export type AgentConversationTurn = {
+  id: string;
+  question: string;
+  analysis: string;
+  answer: string;
+  products: ApiProduct[];
+  next_questions: string[];
+  status: "pending" | "streaming" | "completed" | "failed" | "cancelled";
+  error_detail: string | null;
+};
+
+export type AgentConversation = {
+  conversation_id: string;
+  customer_id: number;
+  turns: AgentConversationTurn[];
+};
+
+export type AgentConversationSummary = {
+  conversation_id: string;
+  customer_id: number;
+  first_message: string;
+  turn_count: number;
+  updated_at: string;
+  title: string;
+  folder: string | null;
+  pinned: boolean;
+  archived: boolean;
+};
+
+export type AgentConversationMetadata = {
+  conversation_id: string;
+  customer_id: number;
+  title: string;
+  folder: string | null;
+  pinned: boolean;
+  archived: boolean;
 };
 
 export class AgentRequestError extends Error {
@@ -127,6 +168,7 @@ function decodeStreamEvent(
   if (eventName === "meta") {
     if (
       typeof data.conversation_id !== "string" ||
+      typeof data.turn_id !== "string" ||
       typeof data.agent !== "string" ||
       typeof data.provider !== "string" ||
       typeof data.model !== "string"
@@ -136,6 +178,7 @@ function decodeStreamEvent(
     return {
       type: "meta",
       conversation_id: data.conversation_id,
+      turn_id: data.turn_id,
       agent: data.agent,
       provider: data.provider,
       model: data.model,
@@ -176,6 +219,7 @@ function decodeStreamEvent(
     typeof data.agent === "string" &&
     typeof data.provider === "string" &&
     typeof data.model === "string" &&
+    typeof data.turn_id === "string" &&
     Array.isArray(data.products) &&
     Array.isArray(data.next_questions) &&
     Array.isArray(data.tool_calls)
@@ -372,6 +416,265 @@ export async function generateWelcome(
     throw new AgentRequestError("开场白服务返回了无法识别的数据。", response.status);
   }
   return body as WelcomeResponse;
+}
+
+export async function listAgentConversations(
+  customerId = 1,
+  signal?: AbortSignal,
+): Promise<AgentConversationSummary[]> {
+  let response: Response;
+  try {
+    response = await fetch(
+      `/api/agent/v1/conversations?customer_id=${customerId}`,
+      {
+        headers: { Accept: "application/json" },
+        signal,
+      },
+    );
+  } catch (error) {
+    if (error instanceof DOMException && error.name === "AbortError") throw error;
+    throw new AgentRequestError("无法连接会话服务。", 0);
+  }
+  let body: unknown = null;
+  try {
+    body = await response.json();
+  } catch {
+    body = null;
+  }
+  if (!response.ok) {
+    throw new AgentRequestError("会话记录暂时无法读取。", response.status);
+  }
+  if (
+    !Array.isArray(body) ||
+    !body.every(
+      (item) =>
+        isRecord(item) &&
+        typeof item.conversation_id === "string" &&
+        typeof item.customer_id === "number" &&
+        typeof item.first_message === "string" &&
+        typeof item.turn_count === "number" &&
+        typeof item.updated_at === "string" &&
+        typeof item.title === "string" &&
+        (item.folder === null || typeof item.folder === "string") &&
+        typeof item.pinned === "boolean" &&
+        typeof item.archived === "boolean",
+    )
+  ) {
+    throw new AgentRequestError("会话服务返回了无法识别的数据。", response.status);
+  }
+  return body as AgentConversationSummary[];
+}
+
+export async function getAgentConversation(
+  conversationId: string,
+  customerId = 1,
+  signal?: AbortSignal,
+): Promise<AgentConversation> {
+  let response: Response;
+  try {
+    response = await fetch(
+      `/api/agent/v1/conversations/${encodeURIComponent(conversationId)}?customer_id=${customerId}`,
+      {
+        headers: { Accept: "application/json" },
+        signal,
+      },
+    );
+  } catch (error) {
+    if (error instanceof DOMException && error.name === "AbortError") throw error;
+    throw new AgentRequestError("无法连接会话服务。", 0);
+  }
+  let body: unknown = null;
+  try {
+    body = await response.json();
+  } catch {
+    body = null;
+  }
+  if (!response.ok) {
+    const detail =
+      body &&
+      typeof body === "object" &&
+      "detail" in body &&
+      typeof (body as { detail?: unknown }).detail === "string"
+        ? (body as { detail: string }).detail
+        : "会话记录暂时无法读取。";
+    throw new AgentRequestError(detail, response.status);
+  }
+  if (
+    !isRecord(body) ||
+    typeof body.conversation_id !== "string" ||
+    typeof body.customer_id !== "number" ||
+    !Array.isArray(body.turns)
+  ) {
+    throw new AgentRequestError("会话服务返回了无法识别的数据。", response.status);
+  }
+  return body as AgentConversation;
+}
+
+export async function updateAgentConversationMetadata(
+  conversationId: string,
+  changes: {
+    title?: string | null;
+    folder?: string | null;
+    pinned?: boolean;
+    archived?: boolean;
+  },
+  customerId = 1,
+  method: "PATCH" | "PUT" = "PATCH",
+): Promise<AgentConversationMetadata> {
+  let response: Response;
+  try {
+    response = await fetch(
+      `/api/agent/v1/conversations/${encodeURIComponent(conversationId)}?customer_id=${customerId}`,
+      {
+        method,
+        headers: {
+          Accept: "application/json",
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify(changes),
+      },
+    );
+  } catch {
+    throw new AgentRequestError("无法连接会话服务。", 0);
+  }
+  let body: unknown = null;
+  try {
+    body = await response.json();
+  } catch {
+    body = null;
+  }
+  if (!response.ok) {
+    const detail =
+      body &&
+      typeof body === "object" &&
+      "detail" in body &&
+      typeof (body as { detail?: unknown }).detail === "string"
+        ? (body as { detail: string }).detail
+        : "会话信息暂时无法保存。";
+    throw new AgentRequestError(detail, response.status);
+  }
+  if (
+    !isRecord(body) ||
+    typeof body.conversation_id !== "string" ||
+    typeof body.title !== "string" ||
+    (body.folder !== null && typeof body.folder !== "string") ||
+    typeof body.pinned !== "boolean" ||
+    typeof body.archived !== "boolean"
+  ) {
+    throw new AgentRequestError("会话服务返回了无法识别的数据。", response.status);
+  }
+  return body as AgentConversationMetadata;
+}
+
+export function ensureAgentConversation(
+  conversationId: string,
+  changes: {
+    title?: string | null;
+    folder?: string | null;
+    pinned?: boolean;
+    archived?: boolean;
+  },
+  customerId = 1,
+): Promise<AgentConversationMetadata> {
+  return updateAgentConversationMetadata(
+    conversationId,
+    changes,
+    customerId,
+    "PUT",
+  );
+}
+
+export async function listAgentConversationFolders(
+  customerId = 1,
+  signal?: AbortSignal,
+): Promise<string[]> {
+  let response: Response;
+  try {
+    response = await fetch(
+      `/api/agent/v1/conversation-folders?customer_id=${customerId}`,
+      {
+        headers: { Accept: "application/json" },
+        signal,
+      },
+    );
+  } catch (error) {
+    if (error instanceof DOMException && error.name === "AbortError") throw error;
+    throw new AgentRequestError("无法连接会话服务。", 0);
+  }
+  let body: unknown = null;
+  try {
+    body = await response.json();
+  } catch {
+    body = null;
+  }
+  if (
+    !response.ok ||
+    !Array.isArray(body) ||
+    !body.every((item) => typeof item === "string")
+  ) {
+    throw new AgentRequestError(
+      "会话分组暂时无法读取。",
+      response.status,
+    );
+  }
+  return body;
+}
+
+export async function createAgentConversationFolder(
+  name: string,
+  customerId = 1,
+): Promise<string> {
+  let response: Response;
+  try {
+    response = await fetch(
+      `/api/agent/v1/conversation-folders?customer_id=${customerId}`,
+      {
+        method: "POST",
+        headers: {
+          Accept: "application/json",
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({ name }),
+      },
+    );
+  } catch {
+    throw new AgentRequestError("无法连接会话服务。", 0);
+  }
+  let body: unknown = null;
+  try {
+    body = await response.json();
+  } catch {
+    body = null;
+  }
+  if (
+    !response.ok ||
+    !isRecord(body) ||
+    typeof body.name !== "string"
+  ) {
+    throw new AgentRequestError("会话分组暂时无法保存。", response.status);
+  }
+  return body.name;
+}
+
+export async function deleteAgentConversationFolder(
+  name: string,
+  customerId = 1,
+): Promise<void> {
+  let response: Response;
+  try {
+    response = await fetch(
+      `/api/agent/v1/conversation-folders?customer_id=${customerId}&name=${encodeURIComponent(name)}`,
+      {
+        method: "DELETE",
+        headers: { Accept: "application/json" },
+      },
+    );
+  } catch {
+    throw new AgentRequestError("无法连接会话服务。", 0);
+  }
+  if (!response.ok) {
+    throw new AgentRequestError("会话分组暂时无法删除。", response.status);
+  }
 }
 
 export async function deleteAgentConversation(

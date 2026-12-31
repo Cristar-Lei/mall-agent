@@ -1,0 +1,78 @@
+Project my_mall_agent {
+  database_type: 'MongoDB 8.0'
+  Note: '''
+    DrawDB-compatible document model for Agent Service.
+    MongoDB collections are not relational tables; _id values and application
+    transactions enforce the relationship semantics shown here.
+    Runtime validators are in agent-service/storage/init/*.js.
+  '''
+}
+
+Table conversations {
+  _id string [pk, not null, note: 'Conversation and Agents SDK session ID']
+  customer_id int [not null]
+  agent varchar(100) [not null]
+  provider varchar(100) [not null]
+  model varchar(200) [not null]
+  status varchar(20) [not null, default: 'active', note: 'active; explicit delete removes the document']
+  title varchar(4000) [null]
+  folder varchar(100) [null]
+  pinned_at date [null]
+  archived_at date [null]
+  next_seq int [not null, default: 0]
+  item_count int [not null, default: 0]
+  revision int [not null, default: 1]
+  created_at date [not null]
+  updated_at date [not null]
+
+  Note: 'Service-owned list metadata, archive and folder assignment. Browser localStorage is only a cache.'
+}
+
+Table conversation_items {
+  _id string [pk, not null, note: 'UUID']
+  conversation_id string [not null, ref: > conversations._id]
+  seq int [not null, note: 'Monotonic order inside one conversation']
+  item_type varchar(40) [not null]
+  payload_json text [not null, note: 'Raw Agents SDK item for context replay']
+  created_at date [not null]
+
+  indexes {
+    (conversation_id, seq) [unique, name: 'uq_items_conversation_seq']
+    created_at [name: 'idx_items_created']
+  }
+}
+
+Table conversation_turns {
+  _id string [pk, not null, note: 'Client idempotency key / turn_id']
+  conversation_id string [not null, ref: > conversations._id]
+  customer_id int [not null]
+  status varchar(20) [not null, check: `status IN ('pending', 'streaming', 'completed', 'failed', 'cancelled')`]
+  question text [not null]
+  analysis text [not null]
+  answer text [not null]
+  products array [not null, note: 'Structured public product snapshots']
+  next_questions array [not null]
+  tool_calls array [not null, note: 'Public tool identifiers only; raw arguments stay out of this collection']
+  error_detail varchar(500) [null]
+  created_at date [not null]
+  updated_at date [not null]
+
+  indexes {
+    (conversation_id, created_at) [name: 'idx_turns_conversation_created']
+    (status, updated_at) [name: 'idx_turns_status_updated']
+  }
+
+  Note: 'Resumable public turn state and completed-response idempotency. A restart marks pending/streaming turns failed.'
+}
+
+Table conversation_folders {
+  _id string [pk, not null, note: 'customer_id:name']
+  customer_id int [not null]
+  name varchar(100) [not null]
+  created_at date [not null]
+  updated_at date [not null]
+
+  indexes {
+    (customer_id, name) [unique, name: 'uq_folders_customer_name']
+  }
+}

@@ -5,7 +5,7 @@
 - React + Vite 多轮导购工作台（根路径 `/`）与独立 `/status` 系统状态页
 - Python + FastAPI + OpenAI Agents SDK 的通用模型导购 Agent 服务
 - Redis 热缓存与 MongoDB 非关系型会话归档，分别承担低成本恢复和永久留档
-- Python + FastAPI + MySQL 的 mock 商品、收藏和订单业务服务
+- Python + FastAPI + MySQL 的 mock 商品、购物车、收藏和订单业务服务
 - Docker Compose 一键部署、健康检查与跨平台 Make 命令
 
 ## 项目结构
@@ -16,7 +16,8 @@ my-mall/
 ├─ agent-service/        FastAPI + OpenAI Agents SDK + Uvicorn
 │  ├─ app/agent.py       Agent 本体（模型、Prompt、工具装配）
 │  ├─ app/agent_loop.py  Agent Loop / ReAct 执行
-│  ├─ app/api/           FastAPI 路由控制层（会话流程、历史、响应）
+│  ├─ app/api/           FastAPI 路由与 HTTP/SSE 协议边界
+│  ├─ app/chat/          对话、开场白、会话编排与推荐商品用例
 │  ├─ app/llm/           大模型 HTTP 客户端与模型适配
 │  ├─ app/storage/       Redis 缓存、MongoDB 归档与 Agents SDK 会话适配
 │  ├─ app/tools/         Mall 工具定义与内部业务客户端
@@ -36,7 +37,7 @@ my-mall/
 └─ AGENTS.md
 ```
 
-架构细节见 [doc/architecture.md](doc/architecture.md)，数据库设计见 [doc/database.md](doc/database.md)，常见问题与解决方案见 [ERROR.md](ERROR.md)。
+架构细节见 [doc/architecture.md](doc/architecture.md)，数据库设计见 [doc/database.md](doc/database.md)，状态归属与恢复规则见 [doc/state-model.md](doc/state-model.md)，常见问题与解决方案见 [ERROR.md](ERROR.md)。DrawDB/DBML 设计源位于 `doc/database.mysql.dbml` 和 `doc/database.agent.dbml`。
 
 ## 推荐方式：Docker 部署
 
@@ -84,7 +85,11 @@ model:
 
 系统 Prompt 不写在 Python 源码中：导购 Agent 由 `agent.instructions_file` 指向 [prompts/shopping_agent.md](agent-service/prompts/shopping_agent.md)，新会话开场白 Agent 由 `agent.welcome_instructions_file` 指向 [prompts/welcome_agent.md](agent-service/prompts/welcome_agent.md)。
 
-FastAPI 路由控制层位于 `agent-service/app/api/`：路由接收前端请求后交给 `ChatController`，由控制器管理会话锁、通过 `CachedPersistentSession` 读写会话、调用 `AgentLoop`、整理推荐商品并返回响应。存储适配集中在 `agent-service/app/storage/`：MongoDB 保存不可自动淘汰的永久会话，Redis 保存可重建的会话热缓存和带 TTL 的系统内容。
+FastAPI 协议层位于 `agent-service/app/api/`，只处理路由、HTTP 错误和 SSE 编码；对话应用层位于 `agent-service/app/chat/`。`ChatService` 组合对话、开场白和会话存储用例：`ConversationService` 管理会话锁、通过 `CachedPersistentSession` 读写会话并调用 `AgentLoop`，`WelcomeService` 管理开场白生成与缓存，`ConversationStore` 管理会话生命周期和显式删除。存储适配集中在 `agent-service/app/storage/`：MongoDB 保存不可自动淘汰的永久会话，Redis 保存可重建的会话热缓存和带 TTL 的系统内容。
+
+Web 源码位于 `web/src/`：`App.tsx` 只做入口分流，`api/` 封装同源请求，`features/` 按工作台、聊天、商品、购物车、订单、会话、分享和状态页组织，`shared/` 放通用展示能力。`features/workspace/WorkspacePage.tsx` 只组合布局与功能，后端请求和业务状态分别位于对应功能 hook，领域映射不再放在页面或 React 组件中。
+
+会话列表的 `conversationId` 与页面消息快照会写入浏览器 `localStorage`；页面重新加载后先显示本地快照，再通过 Agent Service 的只读会话接口从 MongoDB 归档恢复并校准正文。仅保存了标题的旧记录会按首条用户提问匹配服务端会话。
 
 与大模型的 HTTP 连接独立封装在 `agent-service/app/llm/`：该模块读取 YAML 模型参数，创建 `AsyncOpenAI` 客户端并包装成 Agents SDK 的 `OpenAIChatCompletionsModel`。`agent.py` 不直接创建或配置模型 HTTP 客户端。
 
@@ -158,6 +163,7 @@ Content-Type: application/json
 {
   "message": "再推荐一台更便宜、适合写代码的",
   "conversation_id": "2f1d95bd-9f8d-4b91-b94c-2217be9db9a6",
+  "turn_id": "c42f8923-77dc-4ff1-8cea-2abb528b3fa9",
   "customer_id": 1
 }
 ```
@@ -166,7 +172,7 @@ Agent Service 通过实现 OpenAI Agents SDK `Session` 协议的 `CachedPersiste
 
 | SSE 事件 | 数据 | 前端行为 |
 | --- | --- | --- |
-| `meta` | `conversation_id`、`agent`、`provider`、`model` | 绑定本轮会话元数据 |
+| `meta` | `conversation_id`、`turn_id`、`agent`、`provider`、`model` | 绑定本轮会话与幂等轮次 |
 | `delta` | `channel: analysis \| answer` 与增量 `delta` | 实时追加到对应气泡并重新渲染 Markdown |
 | `step.started` | 步骤 `id` 与语义摘要 `label` | 新增一个执行中步骤 |
 | `step.completed` | 步骤 `id` 与完成摘要 `label` | 将对应步骤标记为已完成 |
@@ -178,9 +184,27 @@ Agent Service 通过实现 OpenAI Agents SDK `Session` 协议的 `CachedPersiste
 
 带标签的模型输出会在流式解析后分别进入分析或结果通道；模型未遵守标签格式时，正文会直接作为结果流式展示。`history` 字段仅用于首次接入一个尚无服务端记录的旧会话或恢复本地历史。原 `POST /api/agent/v1/chat` 聚合 JSON 接口继续保留，供兼容调用方使用。
 
+相同的 `turn_id` 在状态为 `completed` 时直接返回原结果，不重复调用模型。Agent 启动时会把遗留的 `pending/streaming` 轮次标记为 `failed`。会话恢复接口如下：
+
+- `GET /api/agent/v1/conversations?customer_id=1`：会话摘要、标题、分组、置顶与归档状态。
+- `GET /api/agent/v1/conversations/{conversation_id}`：公开对话正文、商品与轮次状态。
+- `PUT /api/agent/v1/conversations/{conversation_id}`：在首条消息前创建空会话元数据。
+- `PATCH /api/agent/v1/conversations/{conversation_id}`：保存标题、分组、置顶和归档状态。
+- `GET|POST|DELETE /api/agent/v1/conversation-folders`：保存空分组定义。
+
+### 购物车 API
+
+- `GET /api/mall/v1/cart?customer_id=1`
+- `PUT /api/mall/v1/cart/items/{product_id}?customer_id=1`
+- `DELETE /api/mall/v1/cart/items/{product_id}?customer_id=1`
+- `DELETE /api/mall/v1/cart?customer_id=1`
+- `POST /api/mall/v1/cart/checkout?customer_id=1`
+
+购物车保存在 MySQL，每个用户一条当前购物车；数量修改使用绝对值 `PUT`，网络重试不会重复累加。结算创建一个多商品订单，并通过 `idempotency_key` 保证响应丢失后的重试不会重复下单。
+
 用户会话在 `agent_data` 命名卷中的 Redis 里保持热缓存且不设置 TTL，Redis 固定使用 `noeviction`，同时开启 AOF 与 RDB；完整会话永久保存在 `agent_sessions` 命名卷中的 MongoDB。Redis 丢失或过期缓存可由 MongoDB 重建，不消耗模型 Token。模型生成的六类开场白与 2 条冷启动问题一起按模型、Prompt 和切入角度缓存，默认 24 小时后过期并按需重算；系统内容的通用缓存也提供同样的 TTL 能力。开场白使用独立 Token 预算，模型偶发返回空正文时重试一次，仍失败则使用本地正向开场白。冷启动问题直接显示在开场白之后，底部栏只保留固定引导按钮“对比下”。
 
-用户永久删除会话时，前端调用 `DELETE /api/agent/v1/conversations/{conversation_id}`，服务先删除 MongoDB 归档，再清理 Redis 缓存。除该显式删除外，用户会话不设置自动过期。`make reset` 会删除本地 MySQL、Redis 和 MongoDB 三个数据卷，是破坏性操作。
+用户永久删除会话时，前端调用 `DELETE /api/agent/v1/conversations/{conversation_id}`，服务在同一事务删除 MongoDB 元数据、原始条目和公开轮次，再清理 Redis 缓存。除该显式删除外，用户会话不设置自动过期。`make reset` 会删除本地 MySQL、Redis 和 MongoDB 三个数据卷，是破坏性操作。
 
 ## Make 命令
 
@@ -316,7 +340,7 @@ make check
 - `web` 离线：检查 `WEB_PORT`、Nginx 日志和容器状态。
 - `agent-service` 离线：检查 Python 依赖、YAML 路径和 `app.main:app` 导入日志；模型配置为空不会导致启动失败。
 - `mall-service` 离线或 503：优先检查 MySQL 健康、数据库密码与初始化日志。
-- 修改了初始化 SQL 但旧卷没有重建：MySQL 不会自动重跑已执行脚本。备份数据后使用 `make reset`，或显式编写并执行迁移。
+- 修改了初始化 SQL 但旧卷没有重建：`scripts/compose.py` 会在 `make start/restart` 后按 `schema_migrations` 顺序执行尚未应用的新迁移；不要改写已经记录的迁移文件，排查时先查看 `schema_migrations`。
 
 完整的故障现象、原因、解决方案和验证命令见 [ERROR.md](ERROR.md)，包括 Docker Hub 拉取超时、Docker 引擎权限、Windows Make/PowerShell、npm、MySQL 初始化、模型配置和 Codex 导出问题。
 
@@ -324,11 +348,11 @@ make check
 
 当前仍是产品原型而非生产商城：
 
-- 根路径工作台已经调用 Agent Service 进行多轮导购；商品推荐卡、商品详情、收藏和订单来自 Mall Service mock 接口。
+- 根路径工作台已经调用 Agent Service 进行多轮导购；商品推荐卡、商品详情、购物车、收藏和订单来自 Mall Service mock 接口。
 - Agent 工具当前只读查询商品和订单。下单、收藏和模拟付款由前端直接调用 Mall Service，不授予模型写操作能力。
 - `agent_loop.py` 的流式路径通过 Agents SDK 的 `Runner.run_streamed` 执行 Reason → Act → Observe 循环，并逐块转发文本与工具事件；兼容聚合接口仍使用 `Runner.run`。每轮工具结果会回到模型，直到生成最终回答或达到 `runtime.max_turns`。
 - 通用模型兼容性基于 OpenAI Agents SDK 的 `OpenAIChatCompletionsModel`；实际回答质量仍取决于所选模型、接口兼容性与网络。
-- Mall Service 仍是 mock，不含真实登录、库存并发、支付安全与物流履约。
+- Mall Service 仍是 mock，不含真实登录、库存并发、支付安全与物流履约；登录体系将在 Agent 主要能力稳定后接入。
 - 会话永久留档与热缓存已分离，并支持用户显式删除；后台查看仍通过 MongoDB 查询，尚未提供带管理员鉴权的查看界面。多实例部署还需要分布式会话锁、存储账号鉴权、TLS 与备份策略。
 - 旧版 `conversations.sqlite3` 会按会话幂等迁移到 MongoDB，原文件保持不变。旧库没有用户身份字段，因此迁移记录的 `customer_id` 固定为 `0`，后台可据此识别为历史未归属会话。
 - `/status` 是独立的系统状态入口，与 Demo 使用不同 HTML 入口和样式，避免 Tailwind/全局样式互相污染。

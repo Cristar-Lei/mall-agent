@@ -46,6 +46,9 @@ def test_business_routes_include_catalog_filters_and_favorites():
 
     assert "/v1/favorites" in paths
     assert "/v1/favorites/{product_id}" in paths
+    assert "/v1/cart" in paths
+    assert "/v1/cart/items/{product_id}" in paths
+    assert "/v1/cart/checkout" in paths
     parameters = {
         parameter["name"]
         for parameter in paths["/v1/products"]["get"]["parameters"]

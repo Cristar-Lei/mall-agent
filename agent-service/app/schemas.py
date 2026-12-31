@@ -25,6 +25,12 @@ class HistoryMessage(BaseModel):
 
 class ChatRequest(BaseModel):
     message: str = Field(min_length=1, max_length=4000)
+    turn_id: str | None = Field(
+        default=None,
+        min_length=8,
+        max_length=80,
+        pattern=r"^[A-Za-z0-9_-]+$",
+    )
     conversation_id: str | None = Field(
         default=None,
         min_length=8,
@@ -81,6 +87,65 @@ class ProductRead(BaseModel):
     images: list[ProductImageRead] = Field(default_factory=list)
 
 
+class ConversationTurnRead(BaseModel):
+    id: str
+    question: str
+    analysis: str
+    answer: str
+    products: list[ProductRead] = Field(default_factory=list)
+    next_questions: list[str] = Field(default_factory=list, max_length=3)
+    status: Literal[
+        "pending",
+        "streaming",
+        "completed",
+        "failed",
+        "cancelled",
+    ] = "completed"
+    error_detail: str | None = None
+
+
+class ConversationSummaryRead(BaseModel):
+    conversation_id: str
+    customer_id: int
+    first_message: str
+    turn_count: int
+    updated_at: str
+    title: str = ""
+    folder: str | None = None
+    pinned: bool = False
+    archived: bool = False
+
+
+class ConversationRead(BaseModel):
+    conversation_id: str
+    customer_id: int
+    turns: list[ConversationTurnRead] = Field(default_factory=list)
+
+
+class ConversationMetadataUpdate(BaseModel):
+    title: str | None = Field(default=None, max_length=4000)
+    folder: str | None = Field(default=None, max_length=100)
+    pinned: bool | None = None
+    archived: bool | None = None
+
+
+class ConversationMetadataRead(BaseModel):
+    conversation_id: str
+    customer_id: int
+    title: str
+    folder: str | None
+    pinned: bool
+    archived: bool
+
+
+class ConversationFolderCreate(BaseModel):
+    name: str = Field(min_length=1, max_length=100)
+
+
+class ConversationFolderRead(BaseModel):
+    name: str
+
+
 class ChatResponse(BaseModel):
     analysis: str
     answer: str
@@ -91,6 +156,7 @@ class ChatResponse(BaseModel):
     products: list[ProductRead] = Field(default_factory=list)
     next_questions: list[str] = Field(default_factory=list, max_length=3)
     tool_calls: list[str] = Field(default_factory=list)
+    turn_id: str
 
 
 class InfoResponse(BaseModel):

@@ -2,6 +2,61 @@
 
 本文件用于记录 `my-mall` 的重要变更。每个变更条目包含日期、分支名与分支号。
 
+## 2026-12-31 · 架构边界与持久化补全 · 分支号 `515e83ecd90dce9a32eafc17cd2082f4aa4a76d3`
+
+本次变更整理 Web 与 Agent Service 的内部边界，补齐会话服务端组织信息、可恢复轮次、持久化购物车和顺序迁移机制，并用 DrawDB 兼容的 DBML 建立当前数据库设计源。
+
+### Web 与 Agent 边界整理
+
+- Web 根 `App.tsx` 只保留分享路径与工作台入口分流；工作台页面从约 2000 行降至约 500 行，只负责布局和功能组合。
+- API 客户端统一移入 `web/src/api/`；聊天、商品、购物车、订单、会话、分享和状态页按功能进入 `web/src/features/`，通用 Markdown 渲染进入 `web/src/shared/`。
+- 新增 `useWorkspaceChat`、`ChatPanel`、`useStorefront`、`StorefrontSidePanel`、`WorkspaceDialogs` 等边界，组件不再直接承担后端请求和领域映射。
+- Agent 删除 `app/api/chat_controller.py`；FastAPI 路由只处理 HTTP/SSE 与错误转换，对话用例迁移到 `agent-service/app/chat/`，依赖方向固定为 `api → chat → agent_loop / tools / llm / storage`。
+- 对外聊天路径、SSE 事件、欢迎语、缓存和归档契约保持兼容，并新增恢复、轮次、会话组织和购物车接口。
+
+### 会话组织信息与中断恢复
+
+- Agent MongoDB 的 `conversations` 新增服务端标题、分组、置顶时间和归档时间；新增 `conversation_folders` 保存空分组，`conversation_turns` 保存公开轮次与处理状态。
+- 新增 `pending / streaming / completed / failed / cancelled` 轮次状态机；`turn_id` 兼作幂等键，已完成轮次重试直接返回原结果，不重复调用模型。
+- Agent 启动时将遗留的处理中轮次标记为失败；Web 失败消息支持复用原 `turn_id` 重试，刷新后不会再永久显示“生成中”。
+- 会话标题、重命名、置顶、归档、分组关系与空会话元数据均由服务端保存，浏览器 `localStorage` 仅作为体验缓存。
+- `GET /v1/conversations`、`GET /v1/conversations/{id}`、`PUT/PATCH/DELETE /v1/conversations/{id}` 与 `conversation-folders` 接口共同支持会话列表、正文、组织和分组恢复。
+- 公开恢复结果只包含问题、分析、答案、推荐商品、追问与状态，不暴露 reasoning、工具参数或工具原始输出；旧版归档继续通过函数结果解析恢复商品卡。
+- Web 按 `conversationId` 保存最近 50 轮消息快照；页面启动时先本地恢复，再从 MongoDB 校准，并自动为旧版仅有标题的记录补齐会话 ID。
+
+### 持久化购物车与多商品结算
+
+- 新增 MySQL `carts` 和 `cart_items`：每个用户一条当前购物车，购物车行保存商品、数量与勾选状态，展示和结算均使用当前商品价格。
+- 新增购物车查询、绝对值更新、删除、清空与结算接口；数量使用 `PUT`，网络重试不会重复累加。
+- 购物车结算在一个事务内创建一个多商品 `unpaid` 订单，将 SKU、名称、单价与币种写入订单项快照，并只移除已结算商品。
+- 订单新增 `(customer_id, idempotency_key)` 唯一约束；同一结算响应丢失后重试返回原订单，不重复下单。
+- Web 新增购物车导航、移动端入口、商品详情“加入购物车”、数量和勾选控制、清空、小计与结算；订单列表、订单详情和收银台支持多商品订单。
+- 登录体系按计划暂缓；当前仍使用 `customer_id=1` 的 mock 用户，后续接入登录时需将全部本地缓存改为按真实用户隔离。
+
+### 数据库设计、状态模型与迁移
+
+- 选用 DrawDB 兼容的 DBML 作为仓库内可可视化、可校验的设计源，新增 `doc/database.mysql.dbml` 与 `doc/database.agent.dbml`，两者均通过官方 `@dbml/cli` 转换校验。
+- 新增 `doc/state-model.md`，登记业务状态、可恢复进度、体验状态和缓存状态的权威存储、生命周期、退出登录后行为、网络中断恢复与购物车/订单/轮次状态机。
+- 新增顺序迁移 `mall-service/db/init/004_cart.sql` 与 Agent MongoDB 迁移 `agent-service/storage/init/002_conversation_state.js`。
+- 新增 `scripts/mysql_migrations.py`；`make start/restart` 在 MySQL 健康后读取 `schema_migrations`，自动应用尚未记录的迁移。已有数据卷已成功升级到 `004_cart.sql`。
+- `scripts/check.ps1` 与 `scripts/check.sh` 新增购物车存储检查；更新 README、架构、数据库、故障排查与状态模型文档。
+
+### 本次验证
+
+- Agent Service 测试全部通过，共 `34 passed`，覆盖归档与缓存、SSE、公开历史恢复、轮次幂等、会话元数据、空分组、空会话、显式删除与旧 SQLite 迁移。
+- Mall Service 测试全部通过，共 `5 passed`，覆盖健康检查、商品筛选、收藏、购物车路由与配置。
+- Web 执行 `npm run build` 与严格未使用项 TypeScript 检查通过，`/` 和 `/status` 两个入口保持独立产物。
+- 两个 DBML 文件通过官方 `@dbml/cli` 校验，可导入 DrawDB。
+- `make start`、`make restart` 与 `make check` 通过；MySQL 已应用 `004_cart.sql`，MongoDB 已创建轮次和分组集合并建立索引。
+- 真实服务验证通过：购物车跨重启保留；同幂等键重复结算返回同一订单；多商品购物车可生成多商品订单且结算后清空购物车；会话标题/分组/置顶/归档、空分组和空会话可服务端持久化。
+- 验证用购物车、订单、空会话和分组数据已清理；浏览器控制宿主不可用，因此未执行鼠标点击与截图级视觉验收。
+
+### 对话导出与交付
+
+- 使用项目 `codex-export` brief-only 导出器生成本线程记录 `codex_sessions/架构整理与持久化补全.md`。
+- 已抽查元信息、分隔线和角色标题，确认仅导出真实用户消息与 Codex 最终回答，不包含 reasoning、commentary、工具调用、工具输出或环境注入。
+- 提交与推送记录由本次中文提交完成。
+
 ## 2026-12-31 · 缓存持久化 · 分支号 `68c6c8e80dfc05fc18c606f641ec0a1ea73b8cf5`
 
 本次变更把 Agent 会话从单一 SQLite 持久化升级为“Redis 可重建热缓存 + MongoDB 永久会话归档”，并补齐多文档事务、旧会话迁移、开场白缓存、用户显式删除与对应交互。

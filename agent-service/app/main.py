@@ -7,7 +7,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from .agent import build_agent, build_welcome_agent
 from .agent_loop import AgentLoop
 from .api import api_router
-from .api.chat_controller import ChatController
+from .chat import ChatService
 from .config import get_settings
 from .storage import (
     LegacyMigrationError,
@@ -60,6 +60,18 @@ async def lifespan(app: FastAPI):
             "checks and will retry archive operations when used"
         )
     if archive_ready:
+        try:
+            interrupted_turns = await archive.mark_interrupted_turns()
+        except SessionArchiveUnavailable:
+            logger.warning(
+                "Interrupted turn recovery failed; Agent remains available"
+            )
+        else:
+            if interrupted_turns:
+                logger.info(
+                    "Marked interrupted conversation turns failed count=%s",
+                    interrupted_turns,
+                )
         legacy_path = settings.resolve_legacy_sqlite_path()
         if legacy_path is not None:
             try:
@@ -92,7 +104,7 @@ async def lifespan(app: FastAPI):
     app.state.agent_loop = agent_loop
     app.state.session_cache = cache
     app.state.session_archive = archive
-    app.state.chat_controller = ChatController(
+    app.state.chat_service = ChatService(
         agent=shopping_agent,
         welcome_agent=welcome_agent,
         agent_loop=agent_loop,
@@ -125,7 +137,7 @@ app.add_middleware(
     CORSMiddleware,
     allow_origins=settings.cors_origin_list,
     allow_credentials=False,
-    allow_methods=["GET", "POST", "OPTIONS"],
+    allow_methods=["GET", "POST", "PATCH", "DELETE", "OPTIONS"],
     allow_headers=["*"],
 )
 app.include_router(api_router)

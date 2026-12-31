@@ -155,6 +155,69 @@ class Favorite(TimestampMixin, Base):
     )
 
 
+class Cart(TimestampMixin, Base):
+    __tablename__ = "carts"
+    __table_args__ = (
+        UniqueConstraint("customer_id", name="uq_carts_customer"),
+        CheckConstraint("version >= 1", name="ck_carts_version_positive"),
+    )
+
+    id: Mapped[int] = mapped_column(
+        bigint_unsigned(),
+        primary_key=True,
+        autoincrement=True,
+    )
+    customer_id: Mapped[int] = mapped_column(
+        bigint_unsigned(),
+        ForeignKey("customers.id", name="fk_carts_customer", ondelete="CASCADE"),
+        nullable=False,
+    )
+    currency: Mapped[str] = mapped_column(String(3), nullable=False, default="CNY")
+    version: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+    items: Mapped[list[CartItem]] = relationship(
+        back_populates="cart",
+        order_by="CartItem.id",
+        cascade="all, delete-orphan",
+    )
+
+
+class CartItem(TimestampMixin, Base):
+    __tablename__ = "cart_items"
+    __table_args__ = (
+        UniqueConstraint("cart_id", "product_id", name="uq_cart_items_cart_product"),
+        CheckConstraint(
+            "quantity BETWEEN 1 AND 99",
+            name="ck_cart_items_quantity",
+        ),
+        Index("idx_cart_items_product_id", "product_id"),
+    )
+
+    id: Mapped[int] = mapped_column(
+        bigint_unsigned(),
+        primary_key=True,
+        autoincrement=True,
+    )
+    cart_id: Mapped[int] = mapped_column(
+        bigint_unsigned(),
+        ForeignKey("carts.id", name="fk_cart_items_cart", ondelete="CASCADE"),
+        nullable=False,
+    )
+    product_id: Mapped[int] = mapped_column(
+        bigint_unsigned(),
+        ForeignKey(
+            "products.id",
+            name="fk_cart_items_product",
+            ondelete="CASCADE",
+        ),
+        nullable=False,
+    )
+    quantity: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+    is_selected: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+
+    cart: Mapped[Cart] = relationship(back_populates="items")
+    product: Mapped[Product] = relationship()
+
+
 class Order(TimestampMixin, Base):
     __tablename__ = "orders"
     __table_args__ = (
@@ -164,6 +227,11 @@ class Order(TimestampMixin, Base):
             name="ck_orders_status",
         ),
         Index("idx_orders_customer_status", "customer_id", "status", "created_at"),
+        UniqueConstraint(
+            "customer_id",
+            "idempotency_key",
+            name="uq_orders_customer_idempotency",
+        ),
     )
 
     id: Mapped[int] = mapped_column(bigint_unsigned(), primary_key=True, autoincrement=True)
@@ -178,6 +246,10 @@ class Order(TimestampMixin, Base):
     total_amount: Mapped[Decimal] = mapped_column(Numeric(12, 2), nullable=False)
     submitted_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     note: Mapped[str | None] = mapped_column(Text, nullable=True)
+    idempotency_key: Mapped[str | None] = mapped_column(
+        String(80),
+        nullable=True,
+    )
 
     customer: Mapped[Customer] = relationship()
     items: Mapped[list[OrderItem]] = relationship(

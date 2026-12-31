@@ -87,6 +87,45 @@ class FavoriteToggleResponse(BaseModel):
     favorited: bool
 
 
+class CartItemRead(BaseModel):
+    product: ProductRead
+    quantity: int
+    is_selected: bool
+    line_total: Decimal
+
+
+class CartRead(BaseModel):
+    id: int | None
+    customer_id: int
+    currency: str
+    version: int
+    items: list[CartItemRead] = Field(default_factory=list)
+    item_count: int
+    total_amount: Decimal
+    selected_item_count: int
+    selected_amount: Decimal
+    updated_at: datetime | None
+
+
+class CheckoutCartResponse(BaseModel):
+    order: OrderRead
+    cart: CartRead
+
+
+class CheckoutCartRequest(BaseModel):
+    idempotency_key: str | None = Field(
+        default=None,
+        min_length=8,
+        max_length=80,
+        pattern=r"^[A-Za-z0-9_-]+$",
+    )
+
+
+class UpdateCartItemRequest(BaseModel):
+    quantity: int = Field(ge=1, le=99)
+    is_selected: bool = True
+
+
 class MessageResponse(BaseModel):
     message: str
 

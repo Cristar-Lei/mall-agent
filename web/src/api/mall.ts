@@ -49,6 +49,31 @@ export type ApiOrder = {
   items: ApiOrderItem[];
 };
 
+export type ApiCartItem = {
+  product: ApiProduct;
+  quantity: number;
+  is_selected: boolean;
+  line_total: string | number;
+};
+
+export type ApiCart = {
+  id: number | null;
+  customer_id: number;
+  currency: string;
+  version: number;
+  items: ApiCartItem[];
+  item_count: number;
+  total_amount: string | number;
+  selected_item_count: number;
+  selected_amount: string | number;
+  updated_at: string | null;
+};
+
+export type ApiCheckoutCartResponse = {
+  order: ApiOrder;
+  cart: ApiCart;
+};
+
 type ProductFilters = {
   keyword?: string;
   maxPrice?: number;
@@ -183,5 +208,70 @@ export function deleteOrder(orderId: number): Promise<void> {
     `/v1/orders/${orderId}`,
     { method: "DELETE" },
     "删除订单失败",
+  );
+}
+
+export function getCart(
+  customerId = 1,
+  signal?: AbortSignal,
+): Promise<ApiCart> {
+  return request<ApiCart>(
+    `/v1/cart?customer_id=${customerId}`,
+    { signal },
+    "购物车加载失败",
+  );
+}
+
+export function updateCartItem(
+  productId: number,
+  quantity: number,
+  isSelected = true,
+  customerId = 1,
+): Promise<ApiCart> {
+  return request<ApiCart>(
+    `/v1/cart/items/${productId}?customer_id=${customerId}`,
+    {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        quantity,
+        is_selected: isSelected,
+      }),
+    },
+    "购物车更新失败",
+  );
+}
+
+export function removeCartItem(
+  productId: number,
+  customerId = 1,
+): Promise<ApiCart> {
+  return request<ApiCart>(
+    `/v1/cart/items/${productId}?customer_id=${customerId}`,
+    { method: "DELETE" },
+    "购物车删除失败",
+  );
+}
+
+export function clearCart(customerId = 1): Promise<ApiCart> {
+  return request<ApiCart>(
+    `/v1/cart?customer_id=${customerId}`,
+    { method: "DELETE" },
+    "购物车清空失败",
+  );
+}
+
+export function checkoutCart(
+  idempotencyKey: string,
+  customerId = 1,
+): Promise<ApiCheckoutCartResponse> {
+  return request<ApiCheckoutCartResponse>(
+    `/v1/cart/checkout?customer_id=${customerId}`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ idempotency_key: idempotencyKey }),
+    },
+    "购物车结算失败",
   );
 }

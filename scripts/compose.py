@@ -5,6 +5,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+from mysql_migrations import apply_mysql_migrations
+
 try:
     import yaml
 except ModuleNotFoundError as exc:
@@ -176,6 +178,14 @@ def main() -> int:
             )
     command = [*command_prefix, *arguments]
     completed = subprocess.run(command, cwd=PROJECT_ROOT, env=environment)
+    if (
+        completed.returncode == 0
+        and arguments
+        and arguments[0] in {"up", "start", "restart"}
+    ):
+        applied = apply_mysql_migrations(command_prefix)
+        for name in applied:
+            print(f"Applied MySQL migration: {name}", file=sys.stderr)
     return completed.returncode
 
 

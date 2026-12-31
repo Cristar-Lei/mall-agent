@@ -6,8 +6,8 @@ import {
   type CSSProperties,
 } from "react";
 
-import { initialChecks, runHealthChecks } from "../services/status";
-import type { CheckState, ServiceCheck } from "../types/status";
+import { initialChecks, runHealthChecks } from "../../api/status";
+import type { CheckState, ServiceCheck } from "./types";
 
 const POLL_INTERVAL_MS = 15_000;
 

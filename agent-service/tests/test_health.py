@@ -9,7 +9,7 @@ from agents import (
 from fastapi.testclient import TestClient
 
 from app.agent import build_agent, build_welcome_agent
-from app.api.chat_controller import ChatController
+from app.chat.products import recommended_products
 from app.config import load_settings
 from app.llm import build_chat_model
 from app.main import app, settings as runtime_settings
@@ -46,6 +46,8 @@ class MemoryArchive:
         self.items: dict[str, list[dict[str, Any]]] = {}
         self.metadata: dict[str, list[dict[str, Any]]] = {}
         self.revisions: dict[str, int] = {}
+        self.turns: dict[str, dict[str, Any]] = {}
+        self.folders: dict[int, set[str]] = {}
 
     async def ensure_schema(self) -> None:
         return None
@@ -58,7 +60,10 @@ class MemoryArchive:
         metadata: dict[str, Any],
     ) -> int:
         self.items.setdefault(conversation_id, []).extend(items)
-        self.metadata.setdefault(conversation_id, []).append(dict(metadata))
+        histories = self.metadata.setdefault(conversation_id, [])
+        merged = dict(histories[-1]) if histories else {}
+        merged.update(metadata)
+        histories.append(merged)
         self.revisions[conversation_id] = (
             self.revisions.get(conversation_id, 0) + 1
         )
@@ -74,10 +79,196 @@ class MemoryArchive:
         values = self.items.get(conversation_id, [])
         return values.pop() if values else None
 
+    async def get_conversation(
+        self,
+        conversation_id: str,
+    ) -> dict[str, Any] | None:
+        items = self.items.get(conversation_id)
+        if items is None:
+            return None
+        histories = self.metadata.get(conversation_id, [])
+        metadata = histories[-1] if histories else {}
+        return {
+            "conversation_id": conversation_id,
+            "customer_id": int(metadata.get("customer_id", 0)),
+            "item_count": len(items),
+            "updated_at": None,
+            "title": metadata.get("title"),
+            "folder": metadata.get("folder"),
+            "pinned_at": metadata.get("pinned_at"),
+            "archived_at": metadata.get("archived_at"),
+        }
+
+    async def list_conversations(
+        self,
+        customer_id: int,
+        *,
+        limit: int = 100,
+    ) -> list[dict[str, Any]]:
+        conversations: list[dict[str, Any]] = []
+        for conversation_id, items in self.items.items():
+            histories = self.metadata.get(conversation_id, [])
+            metadata = histories[-1] if histories else {}
+            if int(metadata.get("customer_id", 0)) != customer_id:
+                continue
+            conversations.append(
+                {
+                    "conversation_id": conversation_id,
+                    "customer_id": customer_id,
+                    "item_count": len(items),
+                    "updated_at": None,
+                    "title": metadata.get("title"),
+                    "folder": metadata.get("folder"),
+                    "pinned_at": metadata.get("pinned_at"),
+                    "archived_at": metadata.get("archived_at"),
+                }
+            )
+        return conversations[:limit]
+
+    async def update_conversation_metadata(
+        self,
+        conversation_id: str,
+        *,
+        customer_id: int,
+        changes: dict[str, Any],
+    ) -> dict[str, Any] | None:
+        conversation = await self.get_conversation(conversation_id)
+        if (
+            conversation is None
+            or int(conversation.get("customer_id", 0)) != customer_id
+        ):
+            return None
+        metadata = dict(self.metadata.get(conversation_id, [{}])[-1])
+        if "title" in changes:
+            metadata["title"] = changes["title"]
+        if "folder" in changes:
+            metadata["folder"] = changes["folder"]
+        if "pinned" in changes:
+            metadata["pinned_at"] = object() if changes["pinned"] else None
+        if "archived" in changes:
+            metadata["archived_at"] = object() if changes["archived"] else None
+        self.metadata.setdefault(conversation_id, []).append(metadata)
+        return {
+            "conversation_id": conversation_id,
+            "customer_id": customer_id,
+            "title": str(metadata.get("title") or ""),
+            "folder": metadata.get("folder"),
+            "pinned": metadata.get("pinned_at") is not None,
+            "archived": metadata.get("archived_at") is not None,
+        }
+
+    async def ensure_conversation(
+        self,
+        conversation_id: str,
+        *,
+        customer_id: int,
+        metadata: dict[str, Any],
+        title: str | None = None,
+    ) -> None:
+        self.items.setdefault(conversation_id, [])
+        histories = self.metadata.setdefault(conversation_id, [])
+        if histories:
+            return
+        histories.append(
+            {
+                "customer_id": customer_id,
+                "agent": metadata.get("agent", ""),
+                "provider": metadata.get("provider", ""),
+                "model": metadata.get("model", ""),
+                "title": title,
+            }
+        )
+        self.revisions.setdefault(conversation_id, 1)
+
+    async def begin_turn(
+        self,
+        *,
+        turn_id: str,
+        conversation_id: str,
+        customer_id: int,
+        question: str,
+    ) -> dict[str, Any]:
+        existing = self.turns.get(turn_id)
+        if existing is not None:
+            return dict(existing)
+        turn = {
+            "_id": turn_id,
+            "conversation_id": conversation_id,
+            "customer_id": customer_id,
+            "status": "pending",
+            "question": question,
+            "analysis": "",
+            "answer": "",
+            "products": [],
+            "next_questions": [],
+            "tool_calls": [],
+            "error_detail": None,
+        }
+        self.turns[turn_id] = turn
+        return dict(turn)
+
+    async def update_turn(
+        self,
+        turn_id: str,
+        *,
+        status: str,
+        analysis: str = "",
+        answer: str = "",
+        products: list[dict[str, Any]] | None = None,
+        next_questions: list[str] | None = None,
+        tool_calls: list[str] | None = None,
+        error_detail: str | None = None,
+    ) -> None:
+        turn = self.turns[turn_id]
+        turn.update(
+            {
+                "status": status,
+                "analysis": analysis,
+                "answer": answer,
+                "products": products or [],
+                "next_questions": next_questions or [],
+                "tool_calls": tool_calls or [],
+                "error_detail": error_detail,
+            }
+        )
+
+    async def list_turns(
+        self,
+        conversation_id: str,
+    ) -> list[dict[str, Any]]:
+        return [
+            dict(turn)
+            for turn in self.turns.values()
+            if turn["conversation_id"] == conversation_id
+        ]
+
+    async def mark_interrupted_turns(self) -> int:
+        count = 0
+        for turn in self.turns.values():
+            if turn["status"] in {"pending", "streaming"}:
+                turn["status"] = "failed"
+                count += 1
+        return count
+
+    async def list_folders(self, customer_id: int) -> list[str]:
+        return sorted(self.folders.get(customer_id, set()))
+
+    async def create_folder(self, customer_id: int, name: str) -> None:
+        self.folders.setdefault(customer_id, set()).add(name)
+
+    async def delete_folder(self, customer_id: int, name: str) -> None:
+        self.folders.get(customer_id, set()).discard(name)
+
     async def delete_conversation(self, conversation_id: str) -> None:
         self.items.pop(conversation_id, None)
         self.metadata.pop(conversation_id, None)
         self.revisions.pop(conversation_id, None)
+        for turn_id in [
+            key
+            for key, turn in self.turns.items()
+            if turn["conversation_id"] == conversation_id
+        ]:
+            self.turns.pop(turn_id, None)
 
     async def close(self) -> None:
         return None
@@ -445,6 +636,281 @@ def test_delete_conversation_removes_archive_and_cache(monkeypatch):
     assert delete_response.content == b""
 
 
+def test_conversation_history_restores_saved_turns(monkeypatch):
+    import app.main as main_module
+    from app import agent_loop as agent_loop_module
+
+    monkeypatch.setattr(main_module.settings.model, "api_key", "test-key")
+    monkeypatch.setattr(
+        main_module.settings.model,
+        "base_url",
+        "https://example.test",
+    )
+    monkeypatch.setattr(main_module.settings.model, "name", "test-model")
+    install_memory_storage(main_module, monkeypatch)
+    raw = (
+        "<analysis>先比较性能和预算。</analysis>"
+        "<result>推荐 **拯救者 Y7000P**。</result>"
+        "<next_questions>- 哪款更便宜？</next_questions>"
+    )
+
+    async def fake_run(
+        starting_agent,
+        input,
+        *,
+        context,
+        session,
+        run_config,
+        max_turns,
+    ):
+        del starting_agent, context, run_config, max_turns
+        await session.add_items(
+            [
+                {"role": "user", "content": input},
+                {
+                    "role": "assistant",
+                    "type": "message",
+                    "id": "assistant-restored-1",
+                    "content": [{"type": "output_text", "text": raw}],
+                },
+            ]
+        )
+        return SimpleNamespace(final_output=raw)
+
+    monkeypatch.setattr(
+        agent_loop_module.Runner,
+        "run",
+        staticmethod(fake_run),
+    )
+    conversation_id = "test-restore-history"
+
+    with TestClient(app) as client:
+        chat_response = client.post(
+            "/v1/chat",
+            json={
+                "message": "预算 8000 元，主要写代码",
+                "conversation_id": conversation_id,
+                "turn_id": "turn-restore-1",
+            },
+        )
+        list_response = client.get(
+            "/v1/conversations",
+            params={"customer_id": 1},
+        )
+        history_response = client.get(
+            f"/v1/conversations/{conversation_id}",
+            params={"customer_id": 1},
+        )
+
+    assert chat_response.status_code == 200
+    assert list_response.status_code == 200
+    assert list_response.json() == [
+        {
+            "conversation_id": conversation_id,
+            "customer_id": 1,
+            "first_message": "预算 8000 元，主要写代码",
+            "turn_count": 1,
+            "updated_at": "",
+            "title": "预算 8000 元，主要写代码",
+            "folder": None,
+            "pinned": False,
+            "archived": False,
+        }
+    ]
+    assert history_response.status_code == 200
+    body = history_response.json()
+    assert body["conversation_id"] == conversation_id
+    assert body["turns"] == [
+        {
+            "id": "turn-restore-1",
+            "question": "预算 8000 元，主要写代码",
+            "analysis": "先比较性能和预算。",
+            "answer": "推荐 **拯救者 Y7000P**。",
+            "products": [],
+            "next_questions": ["哪款更便宜？"],
+            "status": "completed",
+            "error_detail": None,
+        }
+    ]
+
+
+def test_completed_turn_retry_is_idempotent(monkeypatch):
+    import app.main as main_module
+    from app import agent_loop as agent_loop_module
+
+    monkeypatch.setattr(main_module.settings.model, "api_key", "test-key")
+    monkeypatch.setattr(
+        main_module.settings.model,
+        "base_url",
+        "https://example.test",
+    )
+    monkeypatch.setattr(main_module.settings.model, "name", "test-model")
+    install_memory_storage(main_module, monkeypatch)
+    calls = 0
+
+    async def fake_run(
+        starting_agent,
+        input,
+        *,
+        context,
+        session,
+        run_config,
+        max_turns,
+    ):
+        nonlocal calls
+        del starting_agent, context, run_config, max_turns
+        calls += 1
+        answer = f"第 {calls} 次执行"
+        await session.add_items(
+            [
+                {"role": "user", "content": input},
+                {"role": "assistant", "content": answer},
+            ]
+        )
+        return SimpleNamespace(final_output=answer)
+
+    monkeypatch.setattr(
+        agent_loop_module.Runner,
+        "run",
+        staticmethod(fake_run),
+    )
+    payload = {
+        "message": "网络重试不应该重复调用模型",
+        "conversation_id": "test-idempotent-turn",
+        "turn_id": "turn-idempotent-1",
+    }
+
+    with TestClient(app) as client:
+        first = client.post("/v1/chat", json=payload)
+        second = client.post("/v1/chat", json=payload)
+
+    assert first.status_code == 200
+    assert second.status_code == 200
+    assert first.json()["answer"] == "第 1 次执行"
+    assert second.json() == first.json()
+    assert calls == 1
+
+
+def test_conversation_metadata_is_persisted(monkeypatch):
+    import app.main as main_module
+
+    _cache, archive = install_memory_storage(main_module, monkeypatch)
+    conversation_id = "metadata-test-1"
+    archive.items[conversation_id] = [
+        {"role": "user", "content": "原始问题"},
+        {"role": "assistant", "content": "原始答案"},
+    ]
+    archive.metadata[conversation_id] = [
+        {
+            "customer_id": 1,
+            "agent": "恩静",
+            "provider": "test",
+            "model": "test-model",
+        }
+    ]
+    archive.revisions[conversation_id] = 1
+
+    with TestClient(app) as client:
+        update = client.patch(
+            f"/v1/conversations/{conversation_id}",
+            params={"customer_id": 1},
+            json={
+                "title": "重命名后的会话",
+                "folder": "工作",
+                "pinned": True,
+                "archived": True,
+            },
+        )
+        listing = client.get(
+            "/v1/conversations",
+            params={"customer_id": 1},
+        )
+
+    assert update.status_code == 200
+    assert update.json() == {
+        "conversation_id": conversation_id,
+        "customer_id": 1,
+        "title": "重命名后的会话",
+        "folder": "工作",
+        "pinned": True,
+        "archived": True,
+    }
+    summary = next(
+        item
+        for item in listing.json()
+        if item["conversation_id"] == conversation_id
+    )
+    assert summary["title"] == "重命名后的会话"
+    assert summary["folder"] == "工作"
+    assert summary["pinned"] is True
+    assert summary["archived"] is True
+
+
+def test_conversation_folders_are_persisted(monkeypatch):
+    import app.main as main_module
+
+    install_memory_storage(main_module, monkeypatch)
+
+    with TestClient(app) as client:
+        created = client.post(
+            "/v1/conversation-folders",
+            params={"customer_id": 1},
+            json={"name": "工作"},
+        )
+        listed = client.get(
+            "/v1/conversation-folders",
+            params={"customer_id": 1},
+        )
+        deleted = client.delete(
+            "/v1/conversation-folders",
+            params={"customer_id": 1, "name": "工作"},
+        )
+        after_delete = client.get(
+            "/v1/conversation-folders",
+            params={"customer_id": 1},
+        )
+
+    assert created.status_code == 201
+    assert created.json() == {"name": "工作"}
+    assert listed.json() == ["工作"]
+    assert deleted.status_code == 204
+    assert after_delete.json() == []
+
+
+def test_empty_conversation_metadata_can_be_created(monkeypatch):
+    import app.main as main_module
+
+    install_memory_storage(main_module, monkeypatch)
+    conversation_id = "empty-chat-1"
+
+    with TestClient(app) as client:
+        created = client.put(
+            f"/v1/conversations/{conversation_id}",
+            params={"customer_id": 1},
+            json={
+                "title": "稍后再聊",
+                "folder": "计划",
+                "pinned": True,
+            },
+        )
+        updated = client.patch(
+            f"/v1/conversations/{conversation_id}",
+            params={"customer_id": 1},
+            json={"archived": True},
+        )
+        deleted = client.delete(
+            f"/v1/conversations/{conversation_id}"
+        )
+
+    assert created.status_code == 200
+    assert created.json()["title"] == "稍后再聊"
+    assert created.json()["folder"] == "计划"
+    assert created.json()["pinned"] is True
+    assert updated.status_code == 200
+    assert updated.json()["archived"] is True
+    assert deleted.status_code == 204
+
+
 def test_welcome_endpoint_generates_model_greeting(monkeypatch):
     import json
 
@@ -612,7 +1078,7 @@ def test_recommended_products_are_not_capped_at_three():
         )
     answer = "、".join(reversed(names))
 
-    products = ChatController._recommended_products(answer, context)
+    products = recommended_products(answer, context)
 
     assert [product.name for product in products] == list(reversed(names))
 

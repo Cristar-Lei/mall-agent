@@ -91,6 +91,14 @@ if ($productCount -ne 9) {
 }
 Write-Host ("  [OK] {0,-14} MySQL seed returned {1} products" -f "mysql-seed", $productCount)
 
+$cartUrl = "http://127.0.0.1:$webPort/api/mall/v1/cart?customer_id=1"
+$cartResponse = Invoke-WebRequest -Uri $cartUrl -UseBasicParsing -TimeoutSec 5
+$cart = $cartResponse.Content | ConvertFrom-Json
+if ($cartResponse.StatusCode -ne 200 -or $cart.customer_id -ne 1) {
+    throw "Shopping cart storage is not ready: $cartUrl"
+}
+Write-Host ("  [OK] {0,-14} Cart storage responded" -f "cart-storage")
+
 $cachePing = docker exec my-mall-session-cache-1 redis-cli ping 2>$null
 if ($LASTEXITCODE -ne 0 -or "$cachePing".Trim() -ne "PONG") {
     throw "Redis session cache did not answer PING."

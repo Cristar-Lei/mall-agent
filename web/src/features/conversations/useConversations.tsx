@@ -19,23 +19,10 @@ import {
   X,
 } from "lucide-react";
 
-export type Chat = {
-  name: string;
-  title: string;
-  ask: string;
-  analysis?: string;
-  answer: string;
-  nextQuestions?: string[];
-  type: number;
-  archived?: boolean;
-  pinned?: boolean;
-  group?: string;
-  removed?: boolean;
-  renamed?: boolean;
-};
-export type ChatPage = "归档" | "文件夹";
+import type { Chat, ChatPage } from "./types";
 interface Options {
   chats: Chat[];
+  folders: string[];
   active: number;
   page: ChatPage | null;
   patch: (ids: number[], fields: Partial<Chat>) => void;
@@ -43,6 +30,8 @@ interface Options {
   showPage: (page: ChatPage) => void;
   choose: (i: number, keepPanel?: boolean) => void;
   share: (i: number) => void;
+  createFolder: (name: string) => void;
+  deleteFolder: (name: string) => void;
 }
 function DeletePrompt({
   anchor,
@@ -110,6 +99,7 @@ function DeletePrompt({
 
 export default function useConversations({
   chats,
+  folders,
   active,
   page,
   patch,
@@ -117,6 +107,8 @@ export default function useConversations({
   showPage,
   choose,
   share,
+  createFolder,
+  deleteFolder,
 }: Options) {
   const [menu, setMenu] = useState<{
     id: number;
@@ -127,7 +119,6 @@ export default function useConversations({
   const [anchor, setAnchor] = useState<HTMLElement | null>(null);
   const [batchIds, setBatch] = useState<number[] | null>(null);
   const [expanded, expand] = useState<string[]>([]);
-  const [created, create] = useState<string[]>([]);
   const [more, setMore] = useState(false);
   const [submenu, showSub] = useState(false);
   const [target, setTarget] = useState<number[]>([]),
@@ -155,7 +146,10 @@ export default function useConversations({
     .sort((a, b) => Number(!!chats[b].pinned) - Number(!!chats[a].pinned));
   const archived = ids.filter((i) => chats[i].archived);
   const groups = [
-    ...new Set([...created, ...ids.map((i) => chats[i].group || "").filter(Boolean)]),
+    ...new Set([
+      ...folders,
+      ...ids.map((i) => chats[i].group || "").filter(Boolean),
+    ]),
   ];
   const ungrouped = recent.filter((i) => !chats[i].group);
   const selected = recent.filter((i) => batchIds?.includes(i));
@@ -164,7 +158,7 @@ export default function useConversations({
   function assign(items: number[], name: string) {
     manage(items, { group: name });
     if (name) {
-      create((prev) => (prev.includes(name) ? prev : [...prev, name]));
+      createFolder(name);
       expand((prev) => (prev.includes(name) ? prev : [...prev, name]));
     }
     if (page === "文件夹") setFolder(name);
@@ -212,7 +206,7 @@ export default function useConversations({
       ids.filter((i) => chats[i].group === name),
       { group: "" },
     );
-    create(created.filter((g) => g !== name));
+    deleteFolder(name);
     expand(expanded.filter((g) => g !== name));
     if (folder === name) setFolder("");
     if (target.length) setMore(true);

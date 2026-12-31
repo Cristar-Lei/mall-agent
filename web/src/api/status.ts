@@ -1,4 +1,4 @@
-import type { ServiceCheck, ServiceId } from "../types/status";
+import type { ServiceCheck, ServiceId } from "../features/status/types";
 
 type ServiceTarget = Omit<
   ServiceCheck,
