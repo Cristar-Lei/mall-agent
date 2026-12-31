@@ -2,6 +2,68 @@
 
 本文件用于记录 `my-mall` 的重要变更。每个变更条目包含日期、分支名与分支号。
 
+## 2026-12-31 · 缓存持久化 · 分支号 `68c6c8e80dfc05fc18c606f641ec0a1ea73b8cf5`
+
+本次变更把 Agent 会话从单一 SQLite 持久化升级为“Redis 可重建热缓存 + MongoDB 永久会话归档”，并补齐多文档事务、旧会话迁移、开场白缓存、用户显式删除与对应交互。
+
+### Redis 热缓存与系统内容缓存
+
+- `agent_data` 命名卷挂载到 Redis 的 `/data`，固定 `maxmemory-policy noeviction`，开启 AOF `appendfsync everysec` 与 RDB 快照。
+- 用户会话 Redis 键不设置 TTL；Redis 数据丢失、缓存缺失或修订号不一致时，从 MongoDB 完整重建，不以缓存替代永久记录。
+- 用户显式删除会话时调用 `DELETE /v1/conversations/{conversation_id}`，同时清理 MongoDB 归档与 Redis 热缓存。
+- 开场白按模型、Prompt、温度、最大输出和切入角度生成缓存指纹，默认 TTL 为 24 小时；通用 `ContentCache` 支持后续系统内容配置 TTL。
+- 开场白与两条冷启动问题共同写入 Redis；兼容旧的纯字符串缓存格式。
+- 开场白使用 512–1024 Token 的独立预算；模型返回空正文等 `ModelBehaviorError` 时以较低温度重试一次，仍失败则返回本地正向开场白，不向用户暴露失败文案。
+
+### MongoDB 永久会话归档
+
+- 新增 `conversations` 与 `conversation_items` 集合：前者保存用户、Agent、模型、状态、序号、条数和修订号，后者按 `conversation_id + seq` 唯一索引逐条保存 Agents SDK JSON。
+- 新增首个 MongoDB 初始化迁移 `agent-service/storage/init/001_agent_sessions.js`，提供集合 JSON Schema 校验及后台查询所需索引。
+- Compose 以 `rs0` 单节点副本集运行 MongoDB；应用首次连接时完成副本集引导。
+- 会话追加、`pop` 和删除在 MongoDB 多文档事务中提交，避免修订号、元数据和消息条目处于部分完成状态。
+- 写入顺序固定为先提交 MongoDB，再更新 Redis；MongoDB 不可用时聊天请求明确失败，不生成后台不可见的会话。
+
+### 旧 SQLite 会话迁移
+
+- 新增 `agent-service/app/storage/legacy_migration.py`，启动时以只读方式读取 `/legacy-data/conversations.sqlite3`。
+- 每个旧会话使用独立 MongoDB 事务导入，目标会话已存在时跳过；重复启动保持幂等，原 SQLite 文件不删除、不继续写入。
+- 真实升级验证迁移了旧卷中的 16 个会话、209 条消息，无无效条目；重启后仍为 16/209。
+- 旧 SQLite 没有用户身份字段，迁移会话的 `customer_id` 标记为 `0`，用于后台识别历史未归属会话。
+
+### 开场白与前端交互
+
+- 冷启动问题由服务端随开场白一起返回并缓存，直接显示在开场白消息之后；用户发言后自动收起。
+- 底部栏只保留固定引导按钮“对比下”，仅在候选推荐商品超过 1 件时显示，不再重复冷启动问题或模型生成的下一步问题。
+- 前端永久删除会话时同步调用 Agent Service 删除接口，并使用 `keepalive` 降低页面关闭导致请求丢失的概率。
+- 桌面端启动时右侧栏默认关闭，不再在用户提问前自动弹出商品详情；只有用户主动点击商品或显式打开推荐功能时才展开。
+- 开场白网络异常时改为积极、正向的本地引导文案，不再显示“开场白暂时没有生成成功”。
+
+### 配置、部署、自检与文档
+
+- `config/config.example.yaml` 与 `configure.py` 新增 Redis 地址、键前缀、连接超时、开场白 TTL、MongoDB 地址、数据库、副本集名称、迁移路径和缓存/归档宿主机端口说明。
+- Compose 新增 `session-cache` 与 `session-archive` 服务，Agent Service 等待 Mall、Redis、MongoDB 健康后启动。
+- `scripts/check.ps1` 与 `scripts/check.sh` 新增 Redis `PING` 和 MongoDB 可写主节点检查。
+- 更新 `README.md`、`config/README.md`、`doc/architecture.md` 与 `doc/database.md`，记录拓扑、集合结构、Redis 键生命周期、删除规则、事务与迁移边界。
+
+### 本次验证
+
+- Agent Service 测试全部通过，共 `28 passed`，覆盖缓存重建与失效、修订号校验、Redis 故障降级、开场白缓存与重试、显式删除和 SQLite 幂等迁移。
+- Web 执行 `npm run build` 通过，包含 TypeScript 类型检查与 Vite 生产构建。
+- `configure.py` 与 `scripts/compose.py` 编译检查通过，`config/config.example.yaml` 配置校验无错误。
+- `make start` 完成镜像重建与六个容器启动，所有健康检查通过。
+- `make check` 通过：Web、Agent、Mall、MySQL 种子、根路径页面、`/status`、Redis `PING` 与 MongoDB 可写主节点均正常。
+- 真实 Redis/MongoDB 集成验证通过：用户会话 TTL 为 `-1`、系统内容到期删除、缓存丢失后从 MongoDB 重建、修正版本校验和显式删除均符合预期。
+- 真实事务验证通过：追加、`pop`、再次追加和删除后修订号及条目数量保持一致。
+- 真实开场白接口验证通过：首次生成约 1.9 秒，缓存命中约 0.08 秒，Redis 值同时包含 `greeting` 与 `cold_start_questions`。
+- 浏览器控制宿主不可用，未执行截图级视觉验收；前端响应结构与生产构建已通过代码和接口验证。
+
+### 分支与交付
+
+- 功能分支从 `feat/cache-persistence` 改名为中文分支 `缓存持久化`。
+- 提交 `68c6c8e feat: add persistent session cache and archive` 已快进合入本地 `main`。
+- 使用项目 `codex-export` brief-only 导出器生成 `codex_sessions/缓存持久化.md`，仅保留真实用户消息与 Codex 最终回答，并完成逐组配对检查。
+- 本次变更记录、会话导出与公共说明提交后推送至 `origin/main`。
+
 ## 2026-12-31 · 流式输出+过程显示 · 分支号 `84089ed94ea08b8257006bb5092a0e9f2a8c730f`
 
 本次变更把导购回答从“后端完整生成后再返回”升级为 SSE 实时输出，并把 Agent 的模型调用、工具调用与执行状态以不含内部接口信息的语义步骤实时展示在前端。
