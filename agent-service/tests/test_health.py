@@ -1,6 +1,10 @@
 from types import SimpleNamespace
 
-from agents import OpenAIChatCompletionsModel
+from agents import (
+    OpenAIChatCompletionsModel,
+    RawResponsesStreamEvent,
+    RunItemStreamEvent,
+)
 from fastapi.testclient import TestClient
 
 from app.agent import build_agent, build_welcome_agent
@@ -88,9 +92,15 @@ def test_chat_is_unavailable_without_model_key(monkeypatch):
     monkeypatch.setattr(main_module.settings.model, "api_key", None)
     with TestClient(app) as client:
         response = client.post("/v1/chat", json={"message": "帮我挑一台笔记本"})
+        stream_response = client.post(
+            "/v1/chat/stream",
+            json={"message": "帮我挑一台笔记本"},
+        )
 
     assert response.status_code == 503
     assert "make config-ui" in response.json()["detail"]
+    assert stream_response.status_code == 503
+    assert "make config-ui" in stream_response.json()["detail"]
 
 
 def test_chat_reuses_conversation_history(monkeypatch):
@@ -150,6 +160,143 @@ def test_chat_reuses_conversation_history(monkeypatch):
     assert second.status_code == 200
     assert "history=2" in second.json()["answer"]
     assert second.json()["provider"] == main_module.settings.model.provider
+
+
+def test_chat_stream_emits_sse_deltas_before_done(monkeypatch):
+    import json
+
+    import app.main as main_module
+    from app import agent_loop as agent_loop_module
+
+    monkeypatch.setattr(main_module.settings.model, "api_key", "test-key")
+    monkeypatch.setattr(main_module.settings.model, "base_url", "https://example.test")
+    monkeypatch.setattr(main_module.settings.model, "name", "test-model")
+    monkeypatch.setattr(main_module.settings.runtime, "history_db_path", ":memory:")
+
+    raw = (
+        "<analysis>我会重点比较性能。</analysis>"
+        "<result>推荐 **拯救者 Y7000P**。</result>"
+        "<next_questions>- 哪款更便宜？</next_questions>"
+    )
+    chunks = [raw[index : index + 7] for index in range(0, len(raw), 7)]
+
+    class FakeStreamedResult:
+        final_output = raw
+        is_complete = False
+
+        async def stream_events(self):
+            yield RawResponsesStreamEvent(
+                data=SimpleNamespace(type="response.created")
+            )
+            yield RawResponsesStreamEvent(
+                data=SimpleNamespace(type="response.completed")
+            )
+            yield RunItemStreamEvent(
+                name="tool_called",
+                item=SimpleNamespace(
+                    tool_name="search_products",
+                    call_id="call-search-1",
+                ),
+            )
+            yield RunItemStreamEvent(
+                name="tool_output",
+                item=SimpleNamespace(
+                    call_id="call-search-1",
+                    output='{"count":4,"products":[]}',
+                ),
+            )
+            yield RawResponsesStreamEvent(
+                data=SimpleNamespace(type="response.created")
+            )
+            for chunk in chunks:
+                yield RawResponsesStreamEvent(
+                    data=SimpleNamespace(
+                        type="response.output_text.delta",
+                        delta=chunk,
+                    )
+                )
+            yield RawResponsesStreamEvent(
+                data=SimpleNamespace(type="response.completed")
+            )
+            self.is_complete = True
+
+    def fake_run_streamed(
+        starting_agent,
+        input,
+        *,
+        context,
+        session,
+        run_config,
+        max_turns,
+    ):
+        return FakeStreamedResult()
+
+    monkeypatch.setattr(
+        agent_loop_module.Runner,
+        "run_streamed",
+        staticmethod(fake_run_streamed),
+    )
+
+    with TestClient(app) as client:
+        response = client.post(
+            "/v1/chat/stream",
+            json={
+                "message": "预算 8000 元，主要写代码",
+                "conversation_id": "test-stream-chat",
+            },
+        )
+
+    assert response.status_code == 200
+    assert response.headers["content-type"].startswith("text/event-stream")
+    assert response.headers["cache-control"] == "no-cache"
+    assert response.headers["x-accel-buffering"] == "no"
+
+    events = []
+    event_name = ""
+    for line in response.text.splitlines():
+        if line.startswith("event:"):
+            event_name = line.split(":", 1)[1].strip()
+        elif line.startswith("data:"):
+            events.append((event_name, json.loads(line.split(":", 1)[1].strip())))
+
+    assert events[0][0] == "meta"
+    assert events[0][1]["conversation_id"] == "test-stream-chat"
+    assert any(name == "delta" for name, _ in events)
+    assert events[-1][0] == "done"
+
+    step_events = [
+        (name, data)
+        for name, data in events
+        if name in {"step.started", "step.completed", "step.failed"}
+    ]
+    assert step_events == [
+        ("step.started", {"id": "model-1", "label": "正在理解你的需求"}),
+        ("step.completed", {"id": "model-1", "label": "已完成需求理解"}),
+        ("step.started", {"id": "tool-1", "label": "正在检索商品"}),
+        ("step.completed", {"id": "tool-1", "label": "已完成商品检索"}),
+        ("step.started", {"id": "model-2", "label": "正在综合查询结果"}),
+        ("step.completed", {"id": "model-2", "label": "已完成查询结果综合"}),
+    ]
+    assert all(
+        "search_products" not in data["label"]
+        for _, data in step_events
+    )
+
+    analysis = "".join(
+        data["delta"]
+        for name, data in events
+        if name == "delta" and data["channel"] == "analysis"
+    )
+    answer = "".join(
+        data["delta"]
+        for name, data in events
+        if name == "delta" and data["channel"] == "answer"
+    )
+    assert analysis == "我会重点比较性能。"
+    assert answer == "推荐 **拯救者 Y7000P**。"
+    assert events[-1][1]["answer"] == "推荐 **拯救者 Y7000P**。"
+    assert events[-1][1]["next_questions"] == ["哪款更便宜？"]
+    assert events[-1][1]["tool_calls"] == ["search_products"]
 
 
 def test_welcome_endpoint_generates_model_greeting(monkeypatch):

@@ -501,6 +501,117 @@ form .primary {
   align-items: flex-start;
   gap: 10px;
 }
+.step-tracker {
+  width: min(100%, 760px);
+  overflow: hidden;
+  border: 1px solid #dbe6f6;
+  border-radius: 14px;
+  background: linear-gradient(180deg, #fbfdff 0%, #f5f9ff 100%);
+  box-shadow: 0 3px 12px #1e3b710d;
+}
+.step-toggle {
+  display: flex;
+  width: 100%;
+  min-height: 40px;
+  align-items: center;
+  gap: 8px;
+  border: 0;
+  background: transparent;
+  padding: 8px 12px;
+  color: #526987;
+  text-align: left;
+  cursor: pointer;
+}
+.step-toggle:hover {
+  background: #f0f6ff;
+}
+.step-toggle:focus-visible {
+  outline: 2px solid #4b79e8;
+  outline-offset: -2px;
+}
+.step-toggle-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: #2e518c;
+  font-size: 13px;
+  font-weight: 650;
+  white-space: nowrap;
+}
+.step-toggle-title svg {
+  color: #4b79e8;
+}
+.step-toggle-summary {
+  min-width: 0;
+  margin-left: auto;
+  overflow: hidden;
+  color: #70819c;
+  font-size: 12px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.step-toggle-chevron {
+  flex: 0 0 auto;
+  color: #71849f;
+  transition: transform 160ms ease;
+}
+.step-toggle-chevron.open {
+  transform: rotate(180deg);
+}
+.step-list {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  margin: 0;
+  border-top: 1px solid #e2ebf8;
+  padding: 10px 13px 11px;
+  list-style: none;
+}
+.step-item {
+  display: flex;
+  min-width: 0;
+  align-items: flex-start;
+  gap: 8px;
+  color: #536886;
+  font-size: 13px;
+  line-height: 1.55;
+}
+.step-marker {
+  display: inline-flex;
+  width: 16px;
+  height: 16px;
+  flex: 0 0 16px;
+  align-items: center;
+  justify-content: center;
+  margin-top: 1px;
+}
+.step-item.completed .step-marker {
+  color: #1f9b77;
+}
+.step-item.failed {
+  color: #9c4a45;
+}
+.step-item.failed .step-marker {
+  color: #c94b43;
+}
+.step-label {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.step-spinner {
+  display: block;
+  width: 9px;
+  height: 9px;
+  border: 2px solid #c3d3ef;
+  border-top-color: #4777e2;
+  border-radius: 50%;
+  animation: step-spin 0.75s linear infinite;
+}
+@keyframes step-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
 .answer-bubble {
   max-width: min(100%, 760px);
   border: 1px solid #dfe6f2;
