@@ -2,6 +2,58 @@
 
 本文件用于记录 `my-mall` 的重要变更。每个变更条目包含日期、分支名与分支号。
 
+## 2026-12-31 · 流式输出+过程显示 · 分支号 `84089ed94ea08b8257006bb5092a0e9f2a8c730f`
+
+本次变更把导购回答从“后端完整生成后再返回”升级为 SSE 实时输出，并把 Agent 的模型调用、工具调用与执行状态以不含内部接口信息的语义步骤实时展示在前端。
+
+### 前端流式输出与执行过程
+
+- 根路径工作台改由 `web/src/services/agent.ts` 的 `streamAgentMessage` 请求 `/api/agent/v1/chat/stream`，使用 `fetch + ReadableStream + TextDecoder` 解析 SSE，不再等待完整聚合响应。
+- 收到 `delta` 后立即追加到当前轮的分析或结果字段，实时重新渲染 Markdown，并随内容增长自动滚动；收到 `done` 后再用最终 `ChatResponse` 校准分析、正文、商品卡与下一步问题。
+- 支持 `step.started`、`step.completed`、`step.failed` 步骤事件，按步骤 `id` 更新前端状态；流式连接中断或超时时，会把仍处于运行中的步骤降级为未完成。
+- 新增“执行过程”下拉面板 `StepTracker`，在回答生成中和生成结束后均可点击收起或展开，并在同一轮会话内保留用户选择。
+- 执行步骤使用运行中动画、完成勾选和失败标记区分状态；面板提供 `aria-expanded`、`aria-controls`、键盘焦点样式与移动端自适应宽度。
+- 移除原先直接根据 `tool_calls` 展示的工具轨迹胶囊，前端不再显示工具名、参数或底层接口。
+- 流式生成部分失败时保留已收到的分析或正文，并在末尾补充错误提示，避免丢失已有输出。
+
+### Agent Service 与 SSE 协议
+
+- 新增 `POST /v1/chat/stream`，以 `text/event-stream` 返回 `meta`、`delta`、`step.started`、`step.completed`、`step.failed`、`done` 与 `error` 事件；原 `POST /v1/chat` 聚合 JSON 接口继续保留兼容。
+- `AgentLoop.stream` 使用 OpenAI Agents SDK 的 `Runner.run_streamed` 消费模型流，并同时转发文本 delta、工具调用与工具输出。
+- 新增 `app/stream_parser.py`，增量识别 `<analysis>`、`<result>` 与 `<next_questions>`，正确处理标签、关闭标签和 Markdown 代码围栏跨分块到达的情况；模型未遵守标签格式时，将正文直接作为结果通道流式输出。
+- 只保留可公开的 `analysis` 与 `answer` 增量，`next_questions` 在 `done` 时统一返回；解析器通过仅保留潜在关闭标签后缀，减少首字展示延迟并避免把不完整标签泄露到前端。
+- 新增 `app/step_summary.py`，把模型调用、商品检索、商品详情查看和订单查询概括为“正在理解你的需求”“正在检索商品”“已完成订单查询”等语义标签。
+- `step.*` 事件只发送 `{ id, label }`，不发送工具名、工具参数、接口地址或内部错误；未知工具统一降级为“正在处理业务查询”。
+- 根据 `response.created`、`response.completed`、`response.failed` 跟踪模型步骤，根据 `tool_called` 与 `tool_output` 跟踪工具步骤，并通过调用 ID 关联并行工具调用及其输出。
+- 工具返回业务错误时标记 `step.failed`；流式执行异常时先关闭仍未完成的步骤，再发送 `error` 事件。
+- SSE 响应设置 `Cache-Control: no-cache`、`X-Accel-Buffering: no` 与 `Connection: keep-alive`；模型未配置时仍在建立流之前返回 HTTP 503。
+
+### 代理、测试与文档
+
+- Nginx 的 `/api/agent/` 代理关闭 `proxy_buffering`、`proxy_request_buffering`、`proxy_cache` 与 `gzip`，保证 SSE 事件即时透传。
+- 更新 `README.md` 与 `doc/architecture.md`，记录 SSE 事件协议、流式解析、步骤生命周期、前端折叠面板和代理缓冲配置。
+- 新增 `agent-service/tests/test_stream_parser.py`，覆盖标签跨分块、代码围栏、无标签降级和不完整关闭标签不泄露等场景。
+- 新增 `agent-service/tests/test_step_summary.py`，验证工具步骤使用语义标签且不泄露内部工具名。
+- 扩展 `agent-service/tests/test_health.py`，覆盖流式接口的模型未配置 503、SSE 响应头、事件顺序、模型步骤、工具步骤、文本增量与最终响应。
+
+### 对话导出与分支隔离
+
+- 使用项目 `codex-export` 的 brief-only 导出器生成本线程记录 `codex_sessions/SSE与步骤展示.md`，仅包含真实用户消息与 Codex 最终回答。
+- 抽查导出元信息、分隔线和正文标题，确认不包含 reasoning、commentary、工具调用、工具输出、system/developer 消息或环境注入内容。
+- 更新 `codex_sessions/README.md`，登记 `流式输出+过程显示` 分支只保留 `SSE与步骤展示.md` 的规则。
+- 仅提交 `codex_sessions/` 下的导出与隔离改动，提交为 `84089ed chore: 限定流式输出与过程显示分支会话`；当前分支只保留公共说明与新导出，`main` 继续保持汇总全部会话文件的规则。
+
+### 本次验证
+
+- Agent Service 测试全部通过，共 `20 passed`。
+- Web 执行 `npm run build` 通过，包含 TypeScript 类型检查与 Vite 生产构建。
+- Python `compileall` 与 `git diff --check` 通过。
+- 使用假模型进行真实 HTTP SSE 冒烟测试：文本增量在生成过程中分批到达，`done` 在内容结束后到达，确认不是服务端汇总后一次返回。
+- 使用真实 Agents SDK 流式链路验证步骤事件顺序为 `step.started → delta → step.completed → done`，步骤数据仅包含 `id` 与语义 `label`。
+- 执行 `make start` 完成镜像重建并启动全部容器，四个服务与 MySQL 均通过健康检查。
+- 执行 `make check` 通过，Web、Agent Service、Mall Service、MySQL 种子、根路径页面与 `/status` 页面均正常。
+- 浏览器控制宿主不可用，未执行鼠标点击与截图级验收；折叠面板的状态切换、可访问性与响应式宽度已通过代码检查和前端生产构建验证。
+
 ## 2026-12-31 · 多轮对话 · 分支号 `3d977d175b2470ef8f11af6ee7a7cf152e39d0dd`
 
 本次变更将项目从静态导购原型升级为可部署的多轮 Agent 导购工作台。

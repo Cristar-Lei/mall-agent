@@ -5,11 +5,12 @@ import {
   useState,
   useRef,
   useEffect,
+  useId,
 } from "react";
 import {
   AgentRequestError,
   generateWelcome,
-  sendAgentMessage,
+  streamAgentMessage,
   type AgentHistoryMessage,
 } from "./services/agent";
 import {
@@ -79,8 +80,14 @@ type Turn = {
   answer: string;
   products: UiProduct[];
   nextQuestions: string[];
-  tools: string[];
+  steps: AgentStep[];
   status: "loading" | "done" | "error";
+};
+
+type AgentStep = {
+  id: string;
+  label: string;
+  status: "running" | "completed" | "failed";
 };
 
 type UiOrder = {
@@ -192,13 +199,65 @@ function storageLabel(product: UiProduct) {
   return `${product.storageGb}GB`;
 }
 
-function toolName(name: string) {
+function stepFallbackLabel(label: string, completed: boolean) {
+  const semantic = label.replace(/^正在/, "");
+  return `${completed ? "已完成" : "未完成"} · ${semantic}`;
+}
+
+function StepTracker({ steps }: { steps: AgentStep[] }) {
+  const [open, setOpen] = useState(true);
+  const listId = useId();
+  if (!steps.length) return null;
+
+  const running = steps.filter((step) => step.status === "running").length;
+  const failed = steps.filter((step) => step.status === "failed").length;
+  const completed = steps.length - running - failed;
+  const summary = running
+    ? `执行中 · 已完成 ${completed}/${steps.length}`
+    : failed
+      ? `${failed} 步未完成`
+      : `${steps.length} 步已完成`;
+
   return (
-    {
-      search_products: "商品目录检索",
-      get_product_details: "读取商品详情",
-      list_orders: "订单状态查询",
-    }[name] || "业务工具"
+    <section className="step-tracker" aria-label="Agent 执行过程">
+      <button
+        type="button"
+        className="step-toggle"
+        aria-expanded={open}
+        aria-controls={listId}
+        onClick={() => setOpen((value) => !value)}
+      >
+        <span className="step-toggle-title">
+          <Sparkles size={14} />
+          执行过程
+        </span>
+        <span className="step-toggle-summary" aria-live="polite">
+          {summary}
+        </span>
+        <ChevronDown
+          size={16}
+          className={open ? "step-toggle-chevron open" : "step-toggle-chevron"}
+        />
+      </button>
+      {open && (
+        <ol id={listId} className="step-list">
+          {steps.map((step) => (
+            <li key={step.id} className={`step-item ${step.status}`}>
+              <span className="step-marker" aria-hidden="true">
+                {step.status === "running" ? (
+                  <span className="step-spinner" />
+                ) : step.status === "completed" ? (
+                  <Check size={14} />
+                ) : (
+                  <X size={14} />
+                )}
+              </span>
+              <span className="step-label">{step.label}</span>
+            </li>
+          ))}
+        </ol>
+      )}
+    </section>
   );
 }
 
@@ -451,6 +510,21 @@ function Workspace() {
     product = products[selected] || products[0],
     result = orders.find((o) => o.item === selected);
   const sending = history.some((turn) => turn.status === "loading");
+  const streamedContentSize = history.reduce(
+    (total, turn) =>
+      total +
+      turn.analysis.length +
+      turn.answer.length +
+      turn.steps.reduce(
+        (stepTotal, step) =>
+          stepTotal + step.label.length + step.status.length,
+        0,
+      ) +
+      turn.products.length +
+      turn.nextQuestions.length +
+      turn.status.length,
+    0,
+  );
   const latestDone = [...history].reverse().find((turn) => turn.status === "done");
   const isFreshConversation = !chat.ask && history.length === 0;
   const compareProducts = latestDone
@@ -571,7 +645,7 @@ function Workspace() {
   }
   useEffect(() => {
     if (feed.current) feed.current.scrollTop = history.length ? feed.current.scrollHeight : 0;
-  }, [active, history.length]);
+  }, [active, history.length, streamedContentSize]);
   useEffect(() => {
     function close(e: KeyboardEvent) {
       if (e.key === "Escape") {
@@ -793,7 +867,7 @@ function Workspace() {
           answer: "",
           products: [],
           nextQuestions: [],
-          tools: [],
+          steps: [],
           status: "loading",
         },
       ],
@@ -801,40 +875,109 @@ function Workspace() {
 
     const controller = new AbortController();
     const timeout = window.setTimeout(() => controller.abort(), 90_000);
+    function patchTurn(update: (turn: Turn) => Turn) {
+      setMessages((current) => ({
+        ...current,
+        [chatIndex]: (current[chatIndex] || []).map((turn) =>
+          turn.id === turnId ? update(turn) : turn,
+        ),
+      }));
+    }
     try {
-      const response = await sendAgentMessage(
+      await streamAgentMessage(
         {
           message: question,
           conversation_id: conversationId,
           customer_id: 1,
           history: requestHistory,
         },
+        (event) => {
+          if (event.type === "meta") {
+            setConversationIds((current) => ({
+              ...current,
+              [chatIndex]: event.conversation_id,
+            }));
+            return;
+          }
+          if (event.type === "delta") {
+            patchTurn((turn) => ({
+              ...turn,
+              analysis:
+                event.channel === "analysis"
+                  ? turn.analysis + event.delta
+                  : turn.analysis,
+              answer:
+                event.channel === "answer"
+                  ? turn.answer + event.delta
+                  : turn.answer,
+            }));
+            return;
+          }
+          if (
+            event.type === "step.started" ||
+            event.type === "step.completed" ||
+            event.type === "step.failed"
+          ) {
+            const status: AgentStep["status"] =
+              event.type === "step.started"
+                ? "running"
+                : event.type === "step.completed"
+                  ? "completed"
+                  : "failed";
+            patchTurn((turn) => {
+              const index = turn.steps.findIndex(
+                (step) => step.id === event.id,
+              );
+              if (index < 0) {
+                return {
+                  ...turn,
+                  steps: [
+                    ...turn.steps,
+                    { id: event.id, label: event.label, status },
+                  ],
+                };
+              }
+              const steps = [...turn.steps];
+              steps[index] = {
+                ...steps[index],
+                label: event.label,
+                status,
+              };
+              return { ...turn, steps };
+            });
+            return;
+          }
+          if (event.type === "done") {
+            const response = event.response;
+            const recommended = response.products
+              .map(toUiProduct)
+              .sort((a, b) => a.id - b.id);
+            setConversationIds((current) => ({
+              ...current,
+              [chatIndex]: response.conversation_id,
+            }));
+            patchTurn((turn) => ({
+              ...turn,
+              analysis:
+                response.analysis || "明白了，我会结合你的需求继续梳理和筛选。",
+              answer: response.answer,
+              products: recommended,
+              nextQuestions: (response.next_questions || []).slice(0, 3),
+              steps: turn.steps.map((step) =>
+                step.status === "running"
+                  ? {
+                      ...step,
+                      label: stepFallbackLabel(step.label, true),
+                      status: "completed",
+                    }
+                  : step,
+              ),
+              status: "done",
+            }));
+          }
+        },
         controller.signal,
       );
-      const recommended = response.products
-        .map(toUiProduct)
-        .sort((a, b) => a.id - b.id);
-      setConversationIds((current) => ({
-        ...current,
-        [chatIndex]: response.conversation_id,
-      }));
-      setMessages((current) => ({
-        ...current,
-        [chatIndex]: (current[chatIndex] || []).map((turn) =>
-          turn.id === turnId
-            ? {
-                ...turn,
-                analysis:
-                  response.analysis || "明白了，我会结合你的需求继续梳理和筛选。",
-                answer: response.answer,
-                products: recommended,
-                nextQuestions: (response.next_questions || []).slice(0, 3),
-                tools: response.tool_calls,
-                status: "done",
-              }
-            : turn,
-        ),
-      }));
       if (chat.type === 3 && !chat.renamed && !history.length) {
         setChats((current) =>
           current.map((item, index) =>
@@ -847,18 +990,30 @@ function Workspace() {
     } catch (error) {
       const message =
         error instanceof DOMException && error.name === "AbortError"
-          ? "请求超过 90 秒，尚未收到模型回复。请稍后重试。"
+          ? "请求超过 90 秒，回复尚未完成。请稍后重试。"
           : error instanceof AgentRequestError
             ? error.message
             : "导购服务暂时不可用，请稍后重试。";
-      setMessages((current) => ({
-        ...current,
-        [chatIndex]: (current[chatIndex] || []).map((turn) =>
-          turn.id === turnId
-            ? { ...turn, answer: message, status: "error" }
-            : turn,
-        ),
-      }));
+      patchTurn((turn) => {
+        const partial = [turn.analysis.trim(), turn.answer.trim()]
+          .filter(Boolean)
+          .join("\n\n");
+        return {
+          ...turn,
+          analysis: "",
+          answer: partial ? `${partial}\n\n---\n\n${message}` : message,
+          steps: turn.steps.map((step) =>
+            step.status === "running"
+              ? {
+                  ...step,
+                  label: stepFallbackLabel(step.label, false),
+                  status: "failed",
+                }
+              : step,
+          ),
+          status: "error",
+        };
+      });
     } finally {
       window.clearTimeout(timeout);
     }
@@ -1296,7 +1451,8 @@ function Workspace() {
                           恩静 <span>AI</span>
                         </div>
                         <div className="answer-stack">
-                          {turn.status === "done" && turn.analysis && (
+                          <StepTracker steps={turn.steps} />
+                          {turn.status !== "error" && turn.analysis && (
                             <div className="answer-bubble analysis-bubble">
                               <div className="analysis-label">
                                 <Sparkles size={14} />
@@ -1305,7 +1461,10 @@ function Workspace() {
                               <AnswerRenderer content={turn.analysis} />
                             </div>
                           )}
-                          {turn.status === "loading" ? (
+                          {turn.status === "loading" &&
+                          !turn.analysis &&
+                          !turn.answer &&
+                          turn.steps.length === 0 ? (
                             <div className="agent-thinking answer-bubble" role="status">
                               <span />
                               <span />
@@ -1313,7 +1472,8 @@ function Workspace() {
                               正在分析需求并查询业务服务
                             </div>
                           ) : (
-                            turn.status !== "error" && (
+                            turn.status !== "error" &&
+                            (turn.answer || turn.status === "done") && (
                               <div className="answer-bubble result-bubble">
                                 <AnswerRenderer content={turn.answer} />
                               </div>
@@ -1322,12 +1482,6 @@ function Workspace() {
                           {turn.status === "error" && (
                             <div className="answer-bubble answer-error">
                               <AnswerRenderer content={turn.answer} />
-                            </div>
-                          )}
-                          {turn.status === "done" && turn.tools.length > 0 && (
-                            <div className="tool-trace">
-                              <Check size={13} />
-                              已通过 {turn.tools.map(toolName).join("、")} 获取业务数据
                             </div>
                           )}
                           {turn.status === "done" &&

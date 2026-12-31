@@ -28,9 +28,9 @@ flowchart LR
 - 开发态：Vite 提供 `/`、`/status`、`/healthz` 和代理；预览态包含相同路由改写。
 - 容器态：多阶段镜像将两个入口和公共图片资源放入 Nginx，Nginx 将 `/status` 映射到 `status.html`。
 - 根路径工作台保留 Figma Make 的会话、商品、收藏、订单、分享与响应式交互，并通过服务层调用 Agent Service 和 Mall Service。
-- 聊天请求携带 `conversation_id`；回答中的 `products` 映射为可点击商品卡，`tool_calls` 显示本轮查询过的业务工具。
+- 聊天请求携带 `conversation_id`；回答中的 `products` 映射为可点击商品卡，执行过程由语义化的 `step.started`、`step.completed`、`step.failed` 事件驱动，不直接向用户展示内部工具名或接口。
 - 商品、收藏、订单和模拟付款调用 Mall Service；商品图片随 Web 静态资源提供。
-- `/api/agent/` 代理到 `agent-service:8001`，并去掉 `/api/agent` 前缀。
+- `/api/agent/` 代理到 `agent-service:8001`，并去掉 `/api/agent` 前缀；Nginx 对该路径关闭响应缓冲、请求缓冲和 gzip，确保 SSE 事件到达后立即转发。Vite 开发与预览代理保持同一路径规则。
 - `/api/mall/` 代理到 `mall-service:8002`，并去掉 `/api/mall` 前缀。
 - 浏览器只访问 Web 同源地址，不保存后端主机名，也不需要后端 CORS。
 
@@ -38,13 +38,16 @@ flowchart LR
 
 - Uvicorn 监听 `8001`。
 - `config/config.yaml` 提供 Agent 与 Mall Service 的统一启动配置；`config/config.example.yaml` 是无密钥模板。`app/agent.py` 只负责装配 `agents.Agent`，不创建模型 HTTP 客户端，也不内嵌 Prompt 或工具实现。不强制要求模型密钥，因此基础设施可以先独立启动和自检。
-- `app/api/` 是 FastAPI 后端路由控制层：`router.py` 汇总路由，`system_routes.py` 提供健康接口，`chat_routes.py` 接收 `/v1/chat`，`chat_controller.py` 管理对话流程和 `SQLiteSession`、调用 `AgentLoop`、组织响应。`main.py` 不再定义业务路由。
+- `app/api/` 是 FastAPI 后端路由控制层：`router.py` 汇总路由，`system_routes.py` 提供健康接口，`chat_routes.py` 接收 `/v1/chat` 与 SSE 接口 `/v1/chat/stream`，`chat_controller.py` 管理对话流程和 `SQLiteSession`、调用 `AgentLoop`、组织响应。`main.py` 不再定义业务路由。
 - `app/response_parser.py` 解析模型按要求输出的分析、最终结果与下一步问题三段内容；兼容模型未遵守标签格式时，根据工具结果提供安全降级。`ChatResponse` 分别返回 `analysis`、`answer`、`next_questions` 与候选商品。
+- `app/stream_parser.py` 增量识别 `<analysis>`、`<result>` 与 `<next_questions>`，在标签和文本跨流式分块时保持配对，只把可公开的分析和结果增量交给 SSE 层。
+- `app/step_summary.py` 把内部模型调用与工具调用映射为面向用户的中文语义标签；未知能力使用通用文案，避免泄露工具名、参数、接口地址或内部错误。
 - `app/llm/` 是通用模型 HTTP 边界：`chat_model.py` 根据 YAML 的 Base URL、密钥和模型名创建 `AsyncOpenAI` 客户端，并返回 Agents SDK 的 `OpenAIChatCompletionsModel`。任何提供兼容 Chat Completions 接口的模型服务都可以接入；`agent.py` 不直接引用具体供应商客户端。
 - YAML 提供 provider、模型名、Base URL、密钥、温度、输出上限与超时；密钥直接从本机 `config/config.yaml` 读取。实际文件已被 Git 忽略，模板不包含真实密钥；服务不读取 `.env` 或启动进程环境中的密钥。
 - `/health` 返回 API、Agents SDK 运行时、供应商、模型名和密钥配置状态。
-- `/v1/chat` 在 `config/config.yaml` 的 `model.api_key` 为空时返回 503；配置后由 `app/agent_loop.py` 中的 `AgentLoop` 调用 `Runner.run`，每次运行携带 `ShoppingContext` 与 `SQLiteSession`。
-- Agent Loop 使用 `Runner.run` 完成 ReAct 过程：模型推理并选择最终回答或工具调用，SDK 执行工具，工具观察结果写回会话，再继续推理直到最终回答或 `runtime.max_turns`。
+- `/v1/chat` 与 `/v1/chat/stream` 在 `config/config.yaml` 的 `model.api_key` 为空时返回 503；配置后每次运行都携带 `ShoppingContext` 与 `SQLiteSession`。`/v1/chat` 使用 `Runner.run` 返回聚合 JSON，`/v1/chat/stream` 使用 `Runner.run_streamed` 返回 `text/event-stream`。
+- Agent Loop 使用 OpenAI Agents SDK 流式结果消费模型增量，并把底层 `response.created/completed`、`tool_called` 与 `tool_output` 等事件转换为步骤生命周期：开始时发送 `step.started`，成功时发送 `step.completed`，模型或工具失败时发送 `step.failed`；文本 delta 经分段解析后作为 `delta` 事件发送，结束后发送包含完整 `ChatResponse` 的 `done` 事件。若流已开始后发生模型错误，则发送 `error` 事件。模型推理、工具执行、观察结果写回会话和继续推理仍构成完整 ReAct 循环，直到最终回答或 `runtime.max_turns`。
+- SSE 路由设置 `Cache-Control: no-cache`、`X-Accel-Buffering: no`，Nginx 同时关闭该代理路径的缓冲；`/v1/chat/stream` 的初始模型配置校验在建立流前完成，因此未配置模型仍返回 HTTP 503，而不是伪装成 200 流。
 - ReAct 中模型调用最终经由 `app/llm/chat_model.py` 构造的模型对象发起 HTTPS 请求；真实网络传输由 OpenAI SDK 的 `AsyncOpenAI` 客户端承担，业务层不直接拼接模型请求 URL 或请求体。
 - `app/tools/` 是工具边界：`shopping.py` 定义 `search_products`、`get_product_details`、`list_orders`，`mall_client.py` 封装对 Mall Service 的 HTTP 调用。工具只读，不直接访问 MySQL，也不提供下单或支付写权限。
 - 导购 Prompt 位于 `prompts/shopping_agent.md`，开场白 Prompt 位于 `prompts/welcome_agent.md`；YAML 的 `agent.instructions_file` 与 `agent.welcome_instructions_file` 分别指向它们。`agent.py` 启动时读取并构造两个无状态入口，Prompt 修改不需要改 Python 代码。
@@ -148,9 +151,9 @@ Mall Service 无法查询 MySQL 时返回 HTTP 503 和 `status: degraded`，`/st
 - `index.css`：从 Figma Make 包恢复的 Tailwind/设计样式。
 - `public/0.webp`、`1.webp`、`2.webp` 与 `public/assets/products/*`：三款笔记本图片；后者与 MySQL 种子中的图片 URL 对齐。
 
-页面首次加载时请求 `/api/mall/v1/products`、收藏和订单；发送或追问时请求 `/api/agent/v1/chat`。Mall Service 不可用时，商品区保留内置演示数据并明确显示降级提示。
+页面首次加载时请求 `/api/mall/v1/products`、收藏和订单；发送或追问时请求 `/api/agent/v1/chat/stream`，通过 `fetch` 的流式响应读取 SSE 的 `meta`、`delta`、`step.started`、`step.completed`、`step.failed`、`done` 与 `error` 事件，并逐块追加到当前消息。Mall Service 不可用时，商品区保留内置演示数据并明确显示降级提示。
 
-AI 回复按“分析气泡 → 结果气泡”顺序展示；推荐商品使用横向卡片轨道，超出内容宽度时显示与卡片同蓝色系的原生横向滚动条。鼠标只要位于卡片轨道内，普通纵向滚轮或触摸板滑动都会转换为横向滚动，并阻止事件继续滚动页面；轨道外不拦截滚轮。商品卡下方会显示模型生成的下一步问题气泡，点击后直接继续对话。普通对话的底部推荐栏仅保留“对比下”（候选数大于等于 2 时显示），不再重复模型生成的下一步问题；只有新建且尚未发言的冷启动会话，底部才展示 2 条会自动换行的引导问题，不产生横向滚动条。各深色、浅色服务区的纵向滚动条也分别沿用所在区域的配色。对比弹窗隐藏滚动条但保留滚动能力，每个商品的图片、名称、价格、规格和推荐理由统一放在一张圆角卡片中；点击商品后弹窗保持打开，并在右侧显示商品详情。
+AI 回复按“执行过程 → 分析气泡 → 结果气泡”顺序展示。执行过程面板实时显示运行中、已完成和未完成步骤，右上角按钮在生成中与生成后都可收起或展开，并在同一轮会话内保留用户选择；面板只展示 `label` 语义文案。流式生成时，分析或结果气泡收到首个 `delta` 后立即出现并持续增长，`done` 到达后再校准最终内容与商品卡。推荐商品使用横向卡片轨道，超出内容宽度时显示与卡片同蓝色系的原生横向滚动条。鼠标只要位于卡片轨道内，普通纵向滚轮或触摸板滑动都会转换为横向滚动，并阻止事件继续滚动页面；轨道外不拦截滚轮。商品卡下方会显示模型生成的下一步问题气泡，点击后直接继续对话。普通对话的底部推荐栏仅保留“对比下”（候选数大于等于 2 时显示），不再重复模型生成的下一步问题；只有新建且尚未发言的冷启动会话，底部才展示 2 条会自动换行的引导问题，不产生横向滚动条。各深色、浅色服务区的纵向滚动条也分别沿用所在区域的配色。对比弹窗隐藏滚动条但保留滚动能力，每个商品的图片、名称、价格、规格和推荐理由统一放在一张圆角卡片中；点击商品后弹窗保持打开，并在右侧显示商品详情。
 
 ## 5. `/status` 页面
 

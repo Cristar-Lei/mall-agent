@@ -85,7 +85,7 @@ FastAPI 路由控制层位于 `agent-service/app/api/`：路由接收前端请�
 
 与大模型的 HTTP 连接独立封装在 `agent-service/app/llm/`：该模块读取 YAML 模型参数，创建 `AsyncOpenAI` 客户端并包装成 Agents SDK 的 `OpenAIChatCompletionsModel`。`agent.py` 不直接创建或配置模型 HTTP 客户端。
 
-真实密钥直接保存到本机 `config/config.yaml`，由服务启动时读取，不通过 `.env` 或启动进程环境加载。不要提交或分享这个实际配置文件。`model.api_key` 为空时，三个服务和 `/status` 仍可正常启动，但 `POST /api/agent/v1/chat` 会返回 503。
+真实密钥直接保存到本机 `config/config.yaml`，由服务启动时读取，不通过 `.env` 或启动进程环境加载。不要提交或分享这个实际配置文件。`model.api_key` 为空时，三个服务和 `/status` 仍可正常启动，但 `POST /api/agent/v1/chat` 与 `POST /api/agent/v1/chat/stream` 都会返回 503。
 
 ### 2. 启动、自检、停止
 
@@ -145,7 +145,8 @@ make stop
 前端首次发送时生成 `conversation_id`，后续追问复用它：
 
 ```http
-POST /api/agent/v1/chat
+POST /api/agent/v1/chat/stream
+Accept: text/event-stream
 Content-Type: application/json
 ```
 
@@ -157,7 +158,21 @@ Content-Type: application/json
 }
 ```
 
-Agent Service 使用 OpenAI Agents SDK 的 `SQLiteSession` 保存会话，并通过函数工具查询 Mall Service 的商品和订单。响应分别返回 `analysis`、`answer`、`next_questions`、`products` 与 `tool_calls`，前端据此显示分析气泡、Markdown 结果、下一步问题、可点击商品卡和工具轨迹。`history` 字段仅用于首次接入一个尚无服务端记录的旧会话或恢复本地历史。
+Agent Service 使用 OpenAI Agents SDK 的 `SQLiteSession` 保存会话，并通过函数工具查询 Mall Service 的商品和订单。聊天接口以 `text/event-stream` 返回 SSE，前端通过 `fetch` 读取事件流并立即更新当前气泡，不需要等整段回答生成完成。事件协议如下：
+
+| SSE 事件 | 数据 | 前端行为 |
+| --- | --- | --- |
+| `meta` | `conversation_id`、`agent`、`provider`、`model` | 绑定本轮会话元数据 |
+| `delta` | `channel: analysis \| answer` 与增量 `delta` | 实时追加到对应气泡并重新渲染 Markdown |
+| `step.started` | 步骤 `id` 与语义摘要 `label` | 新增一个执行中步骤 |
+| `step.completed` | 步骤 `id` 与完成摘要 `label` | 将对应步骤标记为已完成 |
+| `step.failed` | 步骤 `id` 与失败摘要 `label` | 将对应步骤标记为未完成 |
+| `done` | 完整 `ChatResponse` | 用最终 `analysis`、`answer`、`products`、`next_questions` 校准界面；`tool_calls` 仅保留接口兼容 |
+| `error` | `detail` | 保留已经收到的内容并显示错误信息 |
+
+后端会把 Agents SDK 的模型调用、工具调用与工具输出概括成“正在理解你的需求”“正在检索商品”“已完成商品检索”等语义步骤；`step.*.data.label` 不包含内部工具名、参数或接口地址。前端以“执行过程”下拉面板展示步骤，生成中可收起或展开，生成结束后仍保留该面板与用户选择的展开状态。
+
+带标签的模型输出会在流式解析后分别进入分析或结果通道；模型未遵守标签格式时，正文会直接作为结果流式展示。`history` 字段仅用于首次接入一个尚无服务端记录的旧会话或恢复本地历史。原 `POST /api/agent/v1/chat` 聚合 JSON 接口继续保留，供兼容调用方使用。
 
 会话 SQLite 文件位于命名卷 `agent_data`，与 MySQL 数据卷分离。重启容器不会丢失会话；`make reset` 会同时删除 `mysql_data` 和 `agent_data`。
 
@@ -303,7 +318,7 @@ make check
 
 - 根路径工作台已经调用 Agent Service 进行多轮导购；商品推荐卡、商品详情、收藏和订单来自 Mall Service mock 接口。
 - Agent 工具当前只读查询商品和订单。下单、收藏和模拟付款由前端直接调用 Mall Service，不授予模型写操作能力。
-- `agent_loop.py` 通过 Agents SDK 的 `Runner.run` 执行 Reason → Act → Observe 循环；每轮工具结果会回到模型，直到生成最终回答或达到 `runtime.max_turns`。
+- `agent_loop.py` 的流式路径通过 Agents SDK 的 `Runner.run_streamed` 执行 Reason → Act → Observe 循环，并逐块转发文本与工具事件；兼容聚合接口仍使用 `Runner.run`。每轮工具结果会回到模型，直到生成最终回答或达到 `runtime.max_turns`。
 - 通用模型兼容性基于 OpenAI Agents SDK 的 `OpenAIChatCompletionsModel`；实际回答质量仍取决于所选模型、接口兼容性与网络。
 - Mall Service 仍是 mock，不含真实登录、库存并发、支付安全与物流履约。
 - 会话历史由 Agent Service 的 SQLite 卷保存，尚未加入用户鉴权、会话清理 API 或跨实例共享存储。
